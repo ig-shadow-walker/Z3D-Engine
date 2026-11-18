@@ -1,0 +1,112 @@
+# The tools games are built with, for this version of the engine.
+#
+# z3d downloads exactly these versions, checking each download against its checksum, so
+# a game builds the same way on every machine and on every day. They're tested together:
+# change a version only together with the release pipeline's test builds.
+#
+# Downloads are listed per computer that runs z3d, as "<os>-<arch>": macos-aarch64,
+# macos-x86_64, windows-x86_64, windows-aarch64, linux-x86_64, linux-aarch64.
+
+# Rust, which z3d installs privately (with rustup) under ~/.z3d/rust.
+# Keep `version` the same as rust-toolchain.toml.
+[rust]
+version = "1.100.0"
+
+[rustup]
+version = "1.29.3"
+[rustup.downloads]
+macos-aarch64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-apple-darwin/rustup-init", sha256 = "63752a1919a3a4793173ec70f8f212621a7ce38ba6a246095984482f4de20f9f" }
+macos-x86_64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-apple-darwin/rustup-init", sha256 = "bc107f1fb0228de7fa32413c89c1b305cea9cd256e94b01150cd054128145429" }
+windows-x86_64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-pc-windows-msvc/rustup-init.exe", sha256 = "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db" }
+windows-aarch64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-pc-windows-msvc/rustup-init.exe", sha256 = "407e0d72f81d26a01f9d032b8317908cbb2917ba22765474b682b41390792ad9" }
+linux-x86_64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init", sha256 = "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55" }
+linux-aarch64 = { url = "https://static.rust-lang.org/rustup/archive/1.29.3/aarch64-unknown-linux-gnu/rustup-init", sha256 = "9f608c142e0e38a78957d0661ba1dfaf0b6fb37184cfaa4b9a0aa57af6184282" }
+
+# iPhone and iPad.
+[ios]
+min_ios = "15.0"
+
+# Android: Java, Google's SDK pieces and Gradle, under ~/.z3d/android.
+[android]
+compile_sdk = 36
+min_sdk = 29
+build_tools = "36.0.0"
+ndk = "28.2.13676358"
+android_gradle_plugin = "9.5.1"
+# Must match the android-activity crate Bevy uses.
+games_activity = "4.4.0"
+appcompat = "1.7.1"
+
+[android.java]
+version = "21.0.13+9"
+[android.java.downloads]
+macos-aarch64 = { url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_aarch64_mac_hotspot_21.0.13_9.tar.gz", sha256 = "bf036b35b071bfb2f54f2c0af8ee8d88afa95ee6eb3dce02c0f94cfc2524d04a" }
+macos-x86_64 = { url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_mac_hotspot_21.0.13_9.tar.gz", sha256 = "9aa1d1c17ae5467a022679e7e0af5c00797d94ac462ed1a46f4db07a8a34a6dd" }
+windows-x86_64 = { url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_windows_hotspot_21.0.13_9.zip", sha256 = "a4dbaa05fca4bd89d84584e58c459bd732efebb1722af80ab13c6516832004f9" }
+linux-x86_64 = { url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13_9.tar.gz", sha256 = "d7f5d5cf865a2902b70ff549b97586a7d3f234e016f041ab447ea740c7d66d1c" }
+linux-aarch64 = { url = "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13%2B9/OpenJDK21U-jdk_aarch64_linux_hotspot_21.0.13_9.tar.gz", sha256 = "e3522e707fc7dbe2a72c30746b1e7068301a0213ecd213d4491f35a14eb55578" }
+
+# Google's command-line tools (the `android` tool that installs SDK pieces).
+[android.cmdline_tools]
+version = "23.0"
+[android.cmdline_tools.downloads]
+macos-aarch64 = { url = "https://dl.google.com/android/repository/commandlinetools-mac_arm64-16111833_latest.zip", sha1 = "ad03dc49bfacfd52c110b14104ea548b8a07e830" }
+macos-x86_64 = { url = "https://dl.google.com/android/repository/commandlinetools-mac_x86_64-16111833_latest.zip", sha1 = "112cf9618794a997ff273537d55bee02c22abffe" }
+windows-x86_64 = { url = "https://dl.google.com/android/repository/commandlinetools-win-16111833_latest.zip", sha1 = "57d04f2d75eb8e8fffc5000a987e5de4b5a63e9d" }
+linux-x86_64 = { url = "https://dl.google.com/android/repository/commandlinetools-linux-16111833_latest.zip", sha1 = "e025545c62a8e64c7559119566a569fb1dec5f60" }
+
+[android.gradle]
+version = "9.9.1"
+[android.gradle.downloads]
+any = { url = "https://services.gradle.org/distributions/gradle-9.9.1-bin.zip", sha256 = "d8a18a7a841dd5df825d35a685fad6f2d7f12ac0c280e57b67c27b4a520ba228" }
+
+# Windows: xwin fetches Microsoft's C runtime and Windows SDK libraries, which Rust's own
+# linker uses. The same on every computer, Windows included, so no Visual Studio is needed.
+# There's no macOS download: z3d builds xwin from crates.io there instead.
+[windows.xwin]
+version = "0.10.0"
+[windows.xwin.downloads]
+windows-x86_64 = { url = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-pc-windows-msvc.tar.gz", sha256 = "96e83665ef5c1406aabd0be603a8d08e67e604f36fda630b6807ee948a614e26" }
+# Windows on ARM runs the x64 program.
+windows-aarch64 = { url = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-pc-windows-msvc.tar.gz", sha256 = "96e83665ef5c1406aabd0be603a8d08e67e604f36fda630b6807ee948a614e26" }
+linux-x86_64 = { url = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-x86_64-unknown-linux-musl.tar.gz", sha256 = "d870eb4b2f390878af6da1ccd3cf321d22fcb72720984853b4be732ae597fc88" }
+linux-aarch64 = { url = "https://github.com/Jake-Shadle/xwin/releases/download/0.10.0/xwin-0.10.0-aarch64-unknown-linux-musl.tar.gz", sha256 = "6d56d28537a86f37aa3d041318898f25ee3100c6b6ec332ad873c28faf37be23" }
+
+# Linux: Zig as C compiler and linker, and Debian 11's ALSA and udev. The same on every
+# computer, Linux included, so no system packages are needed.
+[linux]
+glibc = "2.31"
+
+[linux.zig]
+version = "0.17.1"
+[linux.zig.downloads]
+macos-aarch64 = { url = "https://ziglang.org/download/0.17.1/zig-aarch64-macos-0.17.1.tar.xz", sha256 = "75f1bc7a1e9852f17ec9a0c1895f767c4ec56d46bc8a834920eece1d0359dd8d" }
+macos-x86_64 = { url = "https://ziglang.org/download/0.17.1/zig-x86_64-macos-0.17.1.tar.xz", sha256 = "9af07b20319fbd0c92ee46ad23e81d6a782b1aaea2cfb8dcbff35f1d2c7ddbb7" }
+windows-x86_64 = { url = "https://ziglang.org/download/0.17.1/zig-x86_64-windows-0.17.1.zip", sha256 = "b03f477a1943673e02aca0f570e8030dffd536ce1f45cbc4d3326ec31159562e" }
+windows-aarch64 = { url = "https://ziglang.org/download/0.17.1/zig-aarch64-windows-0.17.1.zip", sha256 = "4789895bdb1e312a2ea73b2a7c0a0cc8d2ab62ba6976e834a7c54cf443377c15" }
+linux-x86_64 = { url = "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz", sha256 = "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a" }
+linux-aarch64 = { url = "https://ziglang.org/download/0.17.1/zig-aarch64-linux-0.17.1.tar.xz", sha256 = "a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795" }
+
+# Debian 11 packages, as paths under a Debian mirror (deb.debian.org, or archive.debian.org
+# once Debian retires the release).
+[linux.libraries]
+x64 = [
+  { path = "pool/main/a/alsa-lib/libasound2_1.2.4-1.1_amd64.deb", sha256 = "d8c9b5182768db2a7c5c73f1eed0b1be1431ae4f41084d502b325d06d5b0f648" },
+  { path = "pool/main/s/systemd/libudev1_247.3-7+deb11u5_amd64.deb", sha256 = "1db2b4498ae8fc80aaf06e3cf3adc479ae415d0ece1b475e86544de165931865" },
+]
+arm64 = [
+  { path = "pool/main/a/alsa-lib/libasound2_1.2.4-1.1_arm64.deb", sha256 = "8fabd77256593c42e2ad1578f938b56d0a5ed19aa61c6c72c890fd761fd129a8" },
+  { path = "pool/main/s/systemd/libudev1_247.3-7+deb11u5_arm64.deb", sha256 = "df88275dafcc3b0759ef03d5027fa1f90f48bf7aeec461887798bd18298fe799" },
+]
+
+# The shared build cache: sccache (Mozilla's compile cache) keeps compiled libraries, so the
+# engine is compiled once per computer, not once per game. Under ~/.z3d/cache.
+[cache.sccache]
+version = "0.19.0"
+[cache.sccache.downloads]
+macos-aarch64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-apple-darwin.tar.gz", sha256 = "a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af" }
+macos-x86_64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-apple-darwin.tar.gz", sha256 = "2db7344bb96de350df79cd9f0124dd4e9baa47b3de2fac1e63e1346b66b20684" }
+windows-x86_64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-pc-windows-msvc.tar.gz", sha256 = "130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353" }
+windows-aarch64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-pc-windows-msvc.tar.gz", sha256 = "a680e8e6058b033cd6ff56d56b2219ca13f1c1a45f50fb3b04f4ed80851f5c2b" }
+linux-x86_64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz", sha256 = "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd" }
+linux-aarch64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-unknown-linux-musl.tar.gz", sha256 = "3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d" }

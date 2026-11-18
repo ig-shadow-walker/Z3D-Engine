@@ -1,0 +1,14 @@
+[package]
+name = "z3d-frame-time-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Measures frame time and CPU work time for a fixed scene, to compare export settings."
+
+[dependencies]
+z3d_engine = "0.1.0"
+
+# A standalone game project, not part of the engine's workspace.
+[workspace]
+
+# No [profile.release] on purpose: run.sh sets every optimisation explicitly per build.

@@ -1,0 +1,44 @@
+[package]
+name = "{{name}}"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# How the exported game presents itself. Uncomment the table and any setting to use it.
+# [package.metadata.z3d]
+# display_name = "My Game"              # the name people see (default: from the package name)
+# bundle_id = "com.yourstudio.my-game"  # the app's unique identifier (default: com.example.<name>)
+# orientation = "landscape"             # phones and tablets: "landscape", "portrait" or "any" (default)
+# The app icon is icon.png in this folder: a 1024×1024 PNG (iPhone and iPad for now).
+
+[dependencies]
+# The engine version this game is pinned to. z3d writes .cargo/config.toml, which
+# points z3d_engine and every Bevy crate at the engine and its Bevy fork on this machine.
+z3d_engine = "{{engine_version}}"
+
+# The game is its own workspace, so it builds even when created inside another Rust project.
+[workspace]
+
+# Fast iteration: light optimisation for game code, full optimisation for the engine.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# Optimisations for exported games (`z3d build`). Each one can be changed here for every
+# build, or for a single build with z3d build's flags (for example `--lto thin`).
+[profile.release]
+# Remove debug symbols: a much smaller game. Crash reports then show memory addresses
+# instead of function names. Switch off with `strip = "debuginfo"` (Cargo's default).
+strip = "symbols"
+# Link-time optimisation (optimising the whole game across libraries) is off: in our
+# benchmark it made the game no faster, and builds slower. Switch on with `lto = "thin"`,
+# or `lto = "fat"` (the most thorough, about 4x slower to build).
+lto = false
+# Build each library as a single unit: smaller and a bit faster, slower to build.
+# Switch off with `codegen-units = 16`.
+codegen-units = 1
+# Stop at once on a fatal error instead of unwinding: a smaller game.
+# Switch off with `panic = "unwind"`.
+panic = "abort"
