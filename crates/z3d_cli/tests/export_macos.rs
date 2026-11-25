@@ -71,7 +71,7 @@ struct Probe(Handle<Image>);
 
 fn main() {
     App::new()
-        .add_plugins(Z3dPlugins)
+        .add_plugins(Z3dPlugins::default())
         .add_systems(Startup, |mut commands: Commands, assets: Res<AssetServer>| {
             commands.insert_resource(Probe(assets.load("probe.png")));
         })
@@ -105,12 +105,7 @@ fn exports_one_working_app_per_chip() {
     fs::write(game.join("src/main.rs"), PROBE_GAME).unwrap();
     fs::create_dir_all(game.join("assets")).unwrap();
     fs::write(game.join("assets/probe.png"), PROBE_PNG).unwrap();
-    let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replace(
-        "[dependencies]",
-        "[package.metadata.z3d]\ndisplay_name = \"Probe Game\"\nbundle_id = \"com.zetta3d.probe-game\"\n\n[dependencies]",
-    );
-    fs::write(game.join("Cargo.toml"), manifest).unwrap();
+    fs::write(game.join("z3d.toml"), "[app]\ndisplay_name = \"Probe Game\"\nbundle_id = \"com.zetta3d.probe-game\"\n").unwrap();
 
     // The new project switches every optimisation on. Two are switched off for this build
     // (keeping the test quicker), which also checks that flags override the project.

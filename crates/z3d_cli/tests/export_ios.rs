@@ -85,7 +85,7 @@ struct Probe(Handle<Image>);
 
 fn main() -> AppExit {
     App::new()
-        .add_plugins(Z3dPlugins)
+        .add_plugins(Z3dPlugins::default())
         .add_systems(Startup, |mut commands: Commands, assets: Res<AssetServer>| {
             commands.insert_resource(Probe(assets.load("probe.png")));
         })
@@ -143,18 +143,16 @@ fn runs_in_the_simulator_and_exports_for_devices_and_the_simulator() {
         .output()
         .unwrap();
     assert!(icon.status.success(), "couldn't make a test icon");
-    let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replace(
-        "[dependencies]",
-        "[package.metadata.z3d]\ndisplay_name = \"iOS Probe\"\nbundle_id = \"com.zetta3d.ios-probe\"\n\
-         orientation = \"portrait\"\n\n[dependencies]",
-    );
-    fs::write(game.join("Cargo.toml"), manifest).unwrap();
+    fs::write(
+        game.join("z3d.toml"),
+        "[app]\ndisplay_name = \"iOS Probe\"\nbundle_id = \"com.zetta3d.ios-probe\"\n[mobile]\norientation = \"portrait\"\n",
+    )
+    .unwrap();
 
     // Running: the game's output, its arguments, its exit code and the safe area come back.
     let output = z3d(&["run", "--target", "ios", "--json", "--", "hello"], &game);
     let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(output.status.code(), Some(0), "stdout: {}\nstderr: {stderr}", text(&output.stdout));
     let run = events(&output);
     assert_eq!(event(&run, "build_finished").unwrap()["success"], true);
     assert!(event(&run, "game_started").unwrap()["device"].is_string());

@@ -95,12 +95,7 @@ fn exports_a_windows_program_folder_and_zip_per_processor() {
         .arg(game.join("icon.png"))
         .output();
     let has_icon = icon.is_ok_and(|o| o.status.success());
-    let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replace(
-        "[dependencies]",
-        "[package.metadata.z3d]\ndisplay_name = \"Windows Probe\"\n\n[dependencies]",
-    );
-    fs::write(game.join("Cargo.toml"), manifest).unwrap();
+    fs::write(game.join("z3d.toml"), "[app]\ndisplay_name = \"Windows Probe\"\n").unwrap();
 
     let output = z3d(&["build", "--target", "windows", "--arch", "both", "--lto", "off", "--codegen-units", "16", "--json"], &game);
     assert_eq!(output.status.code(), Some(0), "stdout: {}\nstderr: {}", text(&output.stdout), text(&output.stderr));

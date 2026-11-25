@@ -46,7 +46,8 @@ struct Samples {
 fn main() {
     App::new()
         .add_plugins(
-            Z3dPlugins
+            Z3dPlugins::new("")
+                .build()
                 .set(WindowPlugin { primary_window: None, exit_condition: ExitCondition::DontExit, ..default() })
                 .disable::<WinitPlugin>(),
         )

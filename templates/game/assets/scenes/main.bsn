@@ -1,0 +1,38 @@
+// The game's first scene: a lit cube turning on a floor, and a ball dropping onto it.
+// Edit it while the game runs (`z3d run`) and the change appears straight away.
+//
+// Each entity lists its components, as in Bevy's `bsn!` macro; `--` separates entities,
+// and `#Name` names them.
+#World
+Children [
+    #Floor
+    Mesh3d(Plane3d { half_size: Vec2 { x: 3.0, y: 3.0 } })
+    MeshMaterial3d(Color::srgb(0.22, 0.23, 0.26))
+    Children [
+        // What the ball lands on: a box whose top is the floor's surface. A collider
+        // without a RigidBody stays put.
+        Collider::Cuboid { half_size: Vec3 { x: 3.0, y: 0.1, z: 3.0 } }
+        Transform::from_xyz(0.0, -0.1, 0.0)
+    ]
+    --
+    #Ball
+    Mesh3d(Sphere { radius: 0.25 })
+    MeshMaterial3d(Color::srgb(0.85, 0.35, 0.25))
+    RigidBody::Dynamic         // physics moves it: gravity, collisions
+    Collider::Sphere { radius: 0.25 }
+    Restitution(0.6)           // bounciness, 0 to 1
+    Transform::from_xyz(1.5, 3.0, 0.8)
+    --
+    #Cube
+    Mesh3d(Cuboid { half_size: Vec3 { x: 0.5, y: 0.5, z: 0.5 } })
+    MeshMaterial3d(Color::srgb(0.80, 0.82, 0.86))
+    Transform::from_xyz(0.0, 0.75, 0.0)
+    Spin { speed: 0.8 }        // radians per second; see src/lib.rs
+    --
+    #Light
+    {{light}}
+    --
+    #Camera
+    Camera3d
+    Transform::from_xyz(-2.5, 2.8, 5.0).looking_at(Vec3::new(0.0, 0.5, 0.0), Vec3::Y)
+]

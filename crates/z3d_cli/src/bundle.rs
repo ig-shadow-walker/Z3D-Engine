@@ -9,7 +9,11 @@
 //!   Cargo.toml           the engine's workspace settings (without its development patches)
 //!   toolchain.toml       the tool versions games are built with
 //!   crates/z3d_engine/   the engine
-//!   bevy/                the Bevy fork: its crates, the root bevy package, patches/winit
+//!   crates/z3d_bsn/      its scene file reader
+//!   crates/z3d_physics/  its physics interface and engines
+//!   crates/z3d_jolt_sys/ its Jolt bindings (Jolt's own source is downloaded when a game picks it)
+//!   crates/z3d_physx_sys/ its PhysX bindings (likewise)
+//!   bevy/                the Bevy fork: its crates, the root bevy package, patches/ (winit, wgpu-hal)
 //! ```
 //!
 //! z3d installs it into `~/.z3d/engines/<version>/`, and a z3d release uses the engine
@@ -36,10 +40,13 @@ pub const MANIFEST: &str = "bundle.toml";
 /// The engine version this z3d works with: z3d and the engine are released together.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The engine's crates that games build with: the engine, and what it depends on.
+const ENGINE_CRATES: [&str; 8] = ["z3d_engine", "z3d_bsn", "z3d_physics", "z3d_presets", "z3d_jolt_sys", "z3d_physx_sys", "z3d_sdl_sys", "z3d_recast_sys"];
+
 /// Files from the engine's checkout that go into a bundle. `Cargo.toml` is added
 /// separately, without the patches that point at a development checkout of the fork.
 fn engine_file(path: &str) -> bool {
-    path.starts_with("crates/z3d_engine/") || matches!(path, "toolchain.toml") || path.starts_with("LICENSE")
+    ENGINE_CRATES.iter().any(|name| path.starts_with(&format!("crates/{name}/"))) || matches!(path, "toolchain.toml") || path.starts_with("LICENSE")
 }
 
 /// Files from the Bevy fork that go into a bundle: its crates, the patched winit and the
@@ -310,7 +317,10 @@ fn bundle_workspace_manifest(root: &Path) -> Result<String> {
     manifest.remove("patch");
     manifest.remove("profile");
     if let Some(workspace) = manifest.get_mut("workspace").and_then(|w| w.as_table_mut()) {
-        workspace.insert("members".into(), toml::Value::Array(vec!["crates/z3d_engine".into()]));
+        workspace.insert(
+            "members".into(),
+            toml::Value::Array(ENGINE_CRATES.iter().map(|name| format!("crates/{name}").into()).collect()),
+        );
         workspace.remove("exclude");
     }
     let text = toml::to_string(&manifest).map_err(|e| format!("Couldn't write the bundle's Cargo.toml: {e}"))?;
@@ -379,6 +389,7 @@ mod tests {
     fn picks_the_files_a_game_needs() {
         assert!(engine_file("crates/z3d_engine/src/lib.rs"));
         assert!(engine_file("toolchain.toml"));
+        assert!(engine_file("crates/z3d_bsn/src/parse.rs"));
         assert!(!engine_file("crates/z3d_cli/src/main.rs"));
         assert!(!engine_file("benchmarks/run.sh"));
         assert!(bevy_file("crates/bevy_ecs/src/lib.rs"));

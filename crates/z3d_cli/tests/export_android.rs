@@ -93,7 +93,7 @@ struct Probe(Handle<Image>);
 #[z3d_engine::main]
 pub fn main() -> AppExit {
     App::new()
-        .add_plugins(Z3dPlugins)
+        .add_plugins(Z3dPlugins::default())
         .add_systems(Startup, |mut commands: Commands, assets: Res<AssetServer>| {
             commands.insert_resource(Probe(assets.load("probe.png")));
         })
@@ -152,13 +152,11 @@ fn runs_on_a_phone_and_exports_an_apk_and_app_bundle() {
     fs::write(game.join("src/lib.rs"), PROBE_GAME).unwrap();
     fs::create_dir_all(game.join("assets")).unwrap();
     fs::write(game.join("assets/probe.png"), PROBE_PNG).unwrap();
-    let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replace(
-        "[dependencies]",
-        "[package.metadata.z3d]\ndisplay_name = \"Android Probe\"\nbundle_id = \"com.zetta3d.android-probe\"\n\
-         orientation = \"landscape\"\n\n[dependencies]",
-    );
-    fs::write(game.join("Cargo.toml"), manifest).unwrap();
+    fs::write(
+        game.join("z3d.toml"),
+        "[app]\ndisplay_name = \"Android Probe\"\nbundle_id = \"com.zetta3d.android-probe\"\n[mobile]\norientation = \"landscape\"\n",
+    )
+    .unwrap();
 
     // Running on the phone: the game's output and exit code come back.
     let output = z3d(&["run", "--target", "android", "--device", "phone", "--json"], &game);

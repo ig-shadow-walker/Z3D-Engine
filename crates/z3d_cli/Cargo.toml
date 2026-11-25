@@ -12,8 +12,14 @@ path = "src/main.rs"
 
 # The CLI must stay small and quick to install: it does not depend on the engine or Bevy.
 [dependencies]
+# Reads queries and scene files (the scene format's own crate, which depends on nothing).
+z3d_bsn = { path = "../z3d_bsn" }
+# The looks and budgets: to check z3d.toml's [render] and show the settings.
+z3d_presets = { path = "../z3d_presets" }
 clap = { workspace = true }
 toml = { workspace = true }
+# Updates a game's Cargo.toml (the physics engine's feature) keeping its comments.
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 serde_json = { workspace = true }
 serde = { workspace = true }
 ctrlc = { workspace = true }

@@ -290,6 +290,14 @@ impl AndroidTools {
             ("CC_aarch64_linux_android".to_string(), clang),
             ("CXX_aarch64_linux_android".to_string(), clang_cpp),
             ("AR_aarch64_linux_android".to_string(), tool("llvm-ar")),
+            // Packed relocations: the game library's relocations (one per pointer in its
+            // tables, 24 bytes each, about 8 MB in a small game) packed to a few KB. Android
+            // reads this form from Android 9 (API 28), with the tags its 9 and 10 expect; z3d's
+            // minimum is above that.
+            (
+                "CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS".to_string(),
+                "-C link-arg=-Wl,--pack-dyn-relocs=android+relr -C link-arg=-Wl,--use-android-relr-tags".to_string(),
+            ),
         ]);
         env
     }

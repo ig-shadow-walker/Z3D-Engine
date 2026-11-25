@@ -1,20 +1,30 @@
 //! `z3d`: the command developers and agents use to create, run, check and export Z3D games.
 
+mod agent;
 mod android;
 mod build_folder;
 mod bundle;
 mod cache;
+mod docs;
 mod doctor;
 mod download;
 mod engine;
+mod model;
 mod export;
 mod host;
+mod input;
 mod new;
+mod physics;
 mod release;
 mod release_build;
 mod run;
 mod rust;
+mod reflection;
+mod settings;
 mod simulator;
+mod skills;
+#[cfg(test)]
+mod skills_check;
 mod toolchain;
 mod toolchain_cmd;
 mod linux;
@@ -41,6 +51,16 @@ enum Command {
     New {
         /// Folder to create. The game is named after it, for example `my-game`.
         path: PathBuf,
+        /// The physics engine: `rapier` (the default), `avian`, `jolt`, `physx` (NVIDIA's,
+        /// with GPU features on NVIDIA graphics cards only) or `none`. Changeable later in
+        /// z3d.toml's [physics].
+        #[arg(long, value_enum, default_value = "rapier")]
+        physics: physics::Choice,
+        /// How the game looks: `pixel` (pixel art), `hd2d` (crisp 2D), `toon` (cel-shaded 3D
+        /// with outlines), `realistic` (the default) or `raytraced` (realistic, with raytraced
+        /// lighting on GPUs that can). Changeable later in z3d.toml's [render].
+        #[arg(long, default_value = "realistic", value_parser = ["pixel", "hd2d", "toon", "realistic", "raytraced"])]
+        look: String,
     },
     /// Build the game in the current folder with the engine's Rust version, then start it.
     ///
@@ -63,9 +83,451 @@ enum Command {
         /// stdout, for agents and tools. The game's own output goes to stderr.
         #[arg(long)]
         json: bool,
+        /// Run without a window (on this computer only): for agents and tests, which look
+        /// into the game with z3d's other commands.
+        #[arg(long)]
+        headless: bool,
         /// Arguments passed to the game, after `--`.
         #[arg(last = true)]
         game_args: Vec<String>,
+    },
+    /// Send one request to the running game: Bevy's remote protocol (such as `world.query`
+    /// or `registry.schema`) or z3d's own `z3d.*` methods. Prints the result as JSON.
+    Call {
+        /// The method, such as `world.list_components`.
+        method: String,
+        /// The request's params, as JSON.
+        params: Option<String>,
+        /// Print the result as one JSON line on stdout (an event like z3d's others).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Describe one entity of the running game: its components (written as in a scene
+    /// file), where it's written, its tags, prefab, parent and children.
+    ///
+    /// Addresses: `scenes/main.bsn#Enemies/Boss` (a scene file and the path of names in it;
+    /// an entity without a name is named by its position, from 0), `Enemies/Boss` when only
+    /// one scene has that path, `name:Boss`, or `entity:12v1`.
+    Describe {
+        address: String,
+        /// Also show what Bevy works out by itself (such as `GlobalTransform` and
+        /// `ViewVisibility`), and the name, parent and children as components.
+        #[arg(long)]
+        all: bool,
+        /// Print one JSON object on stdout, with each component also as structured data.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Find the running game's entities that match a query, and print their addresses.
+    ///
+    /// Queries: `Spin` (has the component), `Health.current < 20` (== != < <= > >=),
+    /// `Visibility::Hidden` (an enum component's variant), `tag:enemy`, `prefab:enemy`,
+    /// `name:Boss*` (`*` matches anything), `in:Enemies` (under that entity), combined with
+    /// `&&`, `||`, `!` and parentheses. An empty query matches every entity of the game's own.
+    Query {
+        /// The query, such as "tag:enemy && Health.current < 20".
+        #[arg(default_value = "")]
+        query: String,
+        /// Also print this value for each entity, such as `Health.current` or `Transform`.
+        /// Can be given several times.
+        #[arg(long, value_name = "COMPONENT.FIELD")]
+        show: Vec<String>,
+        /// Look at every entity, including Bevy's own (windows, observers and the like).
+        #[arg(long)]
+        all: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change an entity in its scene file: a field (`z3d set Cube Spin.speed 2.0`) or a whole
+    /// component (`z3d set Cube "Transform::from_xyz(0.0, 2.0, 0.0)"`), added if it isn't there.
+    ///
+    /// The change goes into the file the entity is written in, edited in place, and the
+    /// running game reloads it. If the game can't load the result, the file is put back and
+    /// the error shown. A prefab's own parts are written in the prefab, so changing them
+    /// changes every entity using it. Undo with `z3d undo`.
+    Set {
+        address: String,
+        /// `Component.field` (with a value after it), or a whole component in BSN.
+        target: String,
+        /// The field's new value, in BSN: `2.0`, `"text"`, `Vec3 { x: 1.0, y: 0.0, z: 0.0 }`.
+        value: Option<String>,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Change only the running game, not the scene file: for trying things out. Drop live
+        /// changes with `z3d reload`; keep one by running the same command without --live.
+        #[arg(long, conflicts_with = "dry_run")]
+        live: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a picture of the running game: what its cameras see, saved as a PNG. Works with
+    /// or without a window. Prints the file's path.
+    Shot {
+        /// Where to save it (default: .z3d/shots/ in the game's folder).
+        #[arg(long, short)]
+        out: Option<std::path::PathBuf>,
+        /// Only this camera (an address), instead of every active camera. A camera that's
+        /// switched off is switched on for the picture.
+        #[arg(long)]
+        camera: Option<String>,
+        /// Take it from this point, x,y,z (with --at, what to look at): the camera (--camera,
+        /// or the game's) is moved there for the picture and put back after.
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true)]
+        from: Option<[f32; 3]>,
+        /// What to look at from --from, x,y,z (default: 0,0,0).
+        #[arg(long, value_parser = parse_point, allow_hyphen_values = true, requires = "from")]
+        at: Option<[f32; 3]>,
+        /// The picture's size, such as 1920x1080 (default: the window's).
+        #[arg(long, value_parser = parse_size)]
+        size: Option<(u32, u32)>,
+        /// Draw every physics collider's outline in the picture (dynamic bodies green,
+        /// kinematic yellow, static blue, sensors pink).
+        #[arg(long)]
+        colliders: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Look into the running game's physics and push it, the same whichever physics engine
+    /// it uses. Without a subcommand: the engine, gravity, and how many bodies, colliders
+    /// and touching pairs there are.
+    ///
+    /// Places are written x,y,z (or x,y in 2D), or as an entity's address, meaning where it
+    /// is. Shapes are written as in scene files: "Sphere { radius: 0.5 }".
+    Physics {
+        #[command(subcommand)]
+        action: Option<PhysicsCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's look and render quality: its look, this platform's budget, the level
+    /// it runs at, and every render setting with where its value came from (the look, the
+    /// level, z3d.toml, or a change made while running). Change settings while it runs to try
+    /// them; keep them by writing them in z3d.toml's [render].
+    Render {
+        #[command(subcommand)]
+        action: Option<RenderCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Save the running game in a slot (as the game's own saving does): its saved entities
+    /// and data, in a readable file in the project's .z3d/data/saves.
+    Save {
+        #[arg(default_value = "quick")]
+        slot: String,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Load a slot's save into the running game. Lists what it skipped (things the game no
+    /// longer has).
+    Load {
+        #[arg(default_value = "quick")]
+        slot: String,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The running game's save slots (label, when, playtime, game version); show one's file
+    /// or delete it.
+    Saves {
+        #[command(subcommand)]
+        action: Option<SavesCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's fonts and text: the fonts z3d.toml's [text] names, and for each text
+    /// (or the one given), the fonts that drew it and the characters no font had.
+    Text {
+        /// One text's address; every text without it.
+        entity: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The running game's navigation: its meshes (tiles, polygons, areas), every agent's state
+    /// and path; send an agent somewhere (`z3d nav go Guard Door`), find a path between two
+    /// places (`z3d nav path Guard 4,0,2`), draw the mesh over the game (`z3d nav draw`).
+    Nav {
+        #[command(subcommand)]
+        action: Option<NavCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's 2D lighting: lit cameras, lights, shadow shapes and the budget; how
+    /// lit a point is (`z3d light at Guard`, `z3d light at 40,-20`); the light map alone in
+    /// pictures (`z3d light map`).
+    Light {
+        #[command(subcommand)]
+        action: Option<LightCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's particle effects: particles alive, CPU or GPU, the budget; play,
+    /// stop, burst (`z3d fx burst Sparks 50`) and restart them. `z3d fx copy fire` writes a
+    /// starter effect into the game as a file to change.
+    Fx {
+        #[command(subcommand)]
+        action: Option<FxCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's animation: each animator's states, clips, params and events, its
+    /// tweens and IK; set params (`z3d anim set Hero speed 3`), trigger (`z3d anim trigger
+    /// Hero jump`) or go to a state (`z3d anim go Hero run`).
+    Anim {
+        #[command(subcommand)]
+        action: Option<AnimCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's sound: its buses (volumes, mute, ducking, effects) and the sounds
+    /// playing, and playing, stopping and mixing them while it runs (`z3d audio play
+    /// audio/jump.wav`, `z3d audio volume music 0.5`).
+    Audio {
+        #[command(subcommand)]
+        action: Option<AudioCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The running game's input: its players, the gamepads connected (what they are, whose
+    /// they are), and its actions with their bindings and each player's state. Drive actions
+    /// (`z3d input set move 0,1`), rebind them, turn contexts on and off, and use z3d's virtual
+    /// gamepad to test gamepad bindings without one (`z3d press gamepad:South`,
+    /// `z3d input stick left 0,1`).
+    Input {
+        #[command(subcommand)]
+        action: Option<InputCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Pause the running game's time. While paused, time moves only with `z3d step`, in
+    /// steps of exactly 1/60 s, so the same inputs and steps always give the same result.
+    /// The game is still drawn, so `z3d shot` works.
+    Pause {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the paused game for a number of steps (1/60 s each), then pause again. Waits
+    /// until they've run.
+    Step {
+        /// How many steps.
+        #[arg(default_value_t = 1)]
+        steps: u64,
+        /// Run this many seconds of game time instead (rounded to whole steps).
+        #[arg(long, conflicts_with = "steps")]
+        seconds: Option<f64>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Let the game's time run normally again.
+    Resume {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Press a key, mouse button, gamepad button or action in the running game, as a player
+    /// would: Space, A, 7, Up, Enter, Escape, Shift, F1, mouse:left, gamepad:South (on z3d's
+    /// virtual gamepad, connected for it), or an action's name from z3d.toml (jump). It's
+    /// released after one step (while paused) or frame, or after --hold.
+    Press {
+        input: String,
+        /// Hold it for this many steps (while paused) or frames.
+        #[arg(long)]
+        hold: Option<u64>,
+        /// Release it instead (after pressing with a long --hold).
+        #[arg(long, conflicts_with = "hold")]
+        release: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Click a UI button of the running game, as a player would, by its address (or the address
+    /// of something inside it, such as its text): a `Button` gets its `Activate`, a node with an
+    /// `Interaction` reads `Interaction::Pressed` for a frame. Works without a window.
+    Click {
+        /// The button's address, such as `Menu/Start`.
+        address: String,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a playtest: a TOML file of steps (wait, press, expect a query, take a shot, ...)
+    /// run on the game with its clock paused, so it gives the same result every time. Exits
+    /// with 1 if a step fails. Afterwards the clock runs again, and the game plays on from where
+    /// the playtest left it, unless --paused.
+    ///
+    /// Each step is a `[[steps]]` table with one of:
+    /// - time: `wait = 30` (steps of 1/60 s), `seconds = 0.5`;
+    /// - input: `press = "Space"` (a key, `mouse:left`, `gamepad:South` or an action; with
+    ///   `hold = 10`, and for actions `value = [0, 1]` and `player = 2`), `release = "Space"`,
+    ///   `stick = "left"` with `value = [0, 1]` (z3d's virtual gamepad), `click = "Menu/Start"`
+    ///   (a UI button);
+    /// - checks: `expect = "<query>"` (with `count = n`; `message` says what it means),
+    ///   `expect_none = "<query>"`, `expect_sound = "audio/jump.wav"` (played since the last
+    ///   check);
+    /// - changes: `set = { address = "Cube", target = "Spin.speed", value = "2.0" }`,
+    ///   `save = "1"`, `load = "1"`, `shot = "file.png"`;
+    /// - physics: `push = { address = "Ball", impulse = "0,5,0" }`, `gravity = "0,-20,0"`,
+    ///   `expect_touching = ["Ball", "Floor"]`, `expect_not_touching = [...]`;
+    /// - animation: `anim = { address = "Hero", set = { speed = 3.0 } }` (or `trigger`, or
+    ///   `state`), `expect_state = { address = "Hero", state = "run" }`;
+    /// - particles: `expect_particles = { address = "Fire", min = 10, max = 500 }`;
+    /// - navigation: `nav = { address = "Guard", to = "Door" }`, `expect_arrived = "Guard"`,
+    ///   `expect_reachable = { from = "Guard", to = "Door", reachable = true }`;
+    /// - 2D lighting: `expect_light = { at = "Thief", max = 0.2 }`.
+    ///
+    /// Top level: `description`, `seed` (random numbers, default 0).
+    #[command(verbatim_doc_comment)]
+    Playtest {
+        /// The playtest file, such as playtests/jump.toml.
+        file: std::path::PathBuf,
+        /// Run it twice, each time in a freshly started game, and check both runs end with
+        /// the same values everywhere (the game is deterministic). Exits with 1 if not.
+        #[arg(long)]
+        twice: bool,
+        /// Leave the game paused where the playtest ended, to look at it (`z3d shot`, `z3d
+        /// query`, `z3d light at`, ...); `z3d resume` lets it run on.
+        #[arg(long)]
+        paused: bool,
+        /// Run it in the game built the way exports are: only the Bevy types the game uses
+        /// registered for reflection (z3d.toml's `[export]`). Proves the exported game works;
+        /// the first such run builds the engine again.
+        #[arg(long)]
+        exported: bool,
+        /// Print each step's result as a JSON line on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure how long the running game's frames take: the update on the CPU (physics part of
+    /// it), the render thread's work and its wait for the window, and whole frames (average,
+    /// 50th/95th/99th percentile, worst); the entity count; what limits the frame rate; and
+    /// each render pass's GPU time where the GPU reports it (Vulkan, DirectX 12).
+    Profile {
+        /// How long to measure.
+        #[arg(long, default_value_t = 5.0)]
+        seconds: f64,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check the game is in working order: z3d.toml is valid, the code builds, every scene
+    /// file loads (with only components, fields and values the game has), and every asset
+    /// file the scenes name exists. Exits with 1 if anything is wrong.
+    Check {
+        /// Print the result as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop the running game (one started by `z3d run`, or in the background by z3d's other
+    /// commands).
+    Stop {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reload scenes from their files (all of them, or one), dropping changes made with
+    /// `z3d set --live`.
+    Reload {
+        /// The scene, such as `scenes/main.bsn`.
+        scene: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a component from an entity (`z3d remove Cube Spin`), or the entity itself
+    /// (`z3d remove Cube`), in its scene file. Undo with `z3d undo`.
+    Remove {
+        address: String,
+        /// The component to remove; leave out to remove the entity and its children.
+        component: Option<String>,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a child entity, written in BSN, under an entity in its scene file:
+    /// `z3d spawn Level "#Coin Transform::from_xyz(1.0, 0.5, 0.0) Tags([\"pickup\"])"`.
+    Spawn {
+        /// The parent's address.
+        parent: String,
+        /// The new entity, in BSN.
+        entity: String,
+        /// Only show what would change.
+        #[arg(long)]
+        dry_run: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Undo the last change made with `z3d set`, `remove` or `spawn`.
+    Undo {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Redo the last change undone with `z3d undo`.
+    Redo {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The engine's own documentation, read from its source: `z3d docs` lists the topics,
+    /// `z3d docs light2d` one topic's types and functions, `z3d docs light2d Light2d` (or
+    /// `z3d docs Light2d`) one item in full, with its fields and methods.
+    Docs {
+        /// A topic, such as `physics` (or an item's name, looked up in every topic).
+        topic: Option<String>,
+        /// One item of the topic, such as `Light2d`.
+        item: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The instructions z3d gives coding agents in this game: AGENTS.md's z3d part and one
+    /// skill per area (in .agents/skills and .claude/skills), and whether they match this z3d.
+    /// `z3d skills update` brings them up to date after upgrading z3d.
+    Skills {
+        #[command(subcommand)]
+        action: Option<SkillsAction>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What's in a glTF model (.glb or .gltf), without running the game: its scenes (the
+    /// `#Scene0` part of its asset path), animation clips and their lengths, meshes, skeletons,
+    /// and its size.
+    Model {
+        /// The model file, such as assets/models/fox.glb.
+        file: PathBuf,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List the component types the running game knows, with their fields: what scene
+    /// files and queries can use.
+    Types {
+        /// Only types whose full name contains this, such as `light` or `my_game`.
+        filter: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Export the game in the current folder for a platform.
     ///
@@ -183,6 +645,366 @@ enum Command {
     Link,
 }
 
+/// Which colliders a ray, cast or overlap test finds.
+#[derive(clap::Args)]
+struct PhysicsFilterArgs {
+    /// Only colliders in these collision layers (a bit mask, such as 0b101 or 5).
+    #[arg(long, value_parser = parse_mask)]
+    layers: Option<u32>,
+    /// Leave this entity out (an address); can be given several times.
+    #[arg(long)]
+    exclude: Vec<String>,
+    /// Let sensors (trigger zones) count too.
+    #[arg(long)]
+    sensors: bool,
+}
+
+#[derive(Subcommand)]
+enum SkillsAction {
+    /// Write this z3d's agent instructions and skills into the game. Files changed in the game
+    /// since z3d wrote them are kept, unless --force.
+    Update {
+        /// Also replace files changed in the game.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum PhysicsCommand {
+    /// Cast a ray and print what it hits: the collider, its body, the distance, the point and
+    /// the surface's direction there. From an entity, the entity itself is left out:
+    /// `z3d physics ray Ball 0,-1,0` says what's under the ball.
+    Ray {
+        /// Where the ray starts: x,y,z or an entity's address.
+        #[arg(allow_hyphen_values = true)]
+        from: String,
+        /// Which way it goes: x,y,z.
+        #[arg(allow_hyphen_values = true)]
+        direction: String,
+        /// How far it goes (default 1000).
+        #[arg(long)]
+        max: Option<f64>,
+        /// Every collider it passes through, nearest first, not only the first.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        filter: PhysicsFilterArgs,
+    },
+    /// Move a shape along a line and print what it touches first: will a ball of this size
+    /// fit through there?
+    Cast {
+        /// The shape, as in scene files: "Sphere { radius: 0.5 }".
+        shape: String,
+        /// Where it starts: x,y,z or an entity's address.
+        #[arg(allow_hyphen_values = true)]
+        from: String,
+        /// Which way it moves: x,y,z.
+        #[arg(allow_hyphen_values = true)]
+        direction: String,
+        /// Its rotation, in degrees around X, Y and Z: x,y,z.
+        #[arg(long, allow_hyphen_values = true)]
+        rotation: Option<String>,
+        /// How far it moves (default 1000).
+        #[arg(long)]
+        max: Option<f64>,
+        #[command(flatten)]
+        filter: PhysicsFilterArgs,
+    },
+    /// List the colliders overlapping a shape placed somewhere: is this spot free?
+    Overlaps {
+        /// The shape, as in scene files: "Cuboid { half_size: Vec3 { x: 1.0, y: 1.0, z: 1.0 } }".
+        shape: String,
+        /// Where: x,y,z or an entity's address.
+        #[arg(allow_hyphen_values = true)]
+        at: String,
+        /// Its rotation, in degrees around X, Y and Z: x,y,z.
+        #[arg(long, allow_hyphen_values = true)]
+        rotation: Option<String>,
+        #[command(flatten)]
+        filter: PhysicsFilterArgs,
+    },
+    /// What touches an entity (a collider or a whole body) now; without one, every touching
+    /// pair. With --with, whether it touches that entity: exits with 1 if not.
+    Touching {
+        /// The entity's address.
+        address: Option<String>,
+        /// Only say whether it touches this entity (or a collider under it).
+        #[arg(long)]
+        with: Option<String>,
+    },
+    /// Push a dynamic body, as a kick or a jump would: an impulse (kg·m/s) applied at the next
+    /// physics step.
+    Push {
+        /// The body, or one of its colliders (an address).
+        address: String,
+        /// The impulse: x,y,z.
+        #[arg(allow_hyphen_values = true)]
+        impulse: Option<String>,
+        /// A spin as well (or instead): an angular impulse around each axis, x,y,z.
+        #[arg(long, allow_hyphen_values = true)]
+        angular: Option<String>,
+        /// Push at this point in the world (x,y,z) instead of the body's centre, which also
+        /// turns it.
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+    },
+    /// Print gravity, or change it in the running game (x,y,z). Its starting value is
+    /// z3d.toml's [physics] gravity.
+    Gravity {
+        /// The new gravity: x,y,z, such as 0,-20,0.
+        #[arg(allow_hyphen_values = true)]
+        gravity: Option<String>,
+    },
+    /// The collisions that started and ended since you last asked, with the game time of
+    /// each.
+    Events {
+        /// Every collision the game keeps (the last 1000), not only the new ones.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Draw every collider's outline in the game (and its pictures): on or off.
+    Outlines {
+        /// on or off; leave out to see which.
+        #[arg(value_parser = parse_on_off)]
+        show: Option<bool>,
+    },
+}
+
+fn parse_mask(text: &str) -> Result<u32, String> {
+    let text = text.trim();
+    let parsed = if let Some(binary) = text.strip_prefix("0b") {
+        u32::from_str_radix(&binary.replace('_', ""), 2)
+    } else if let Some(hex) = text.strip_prefix("0x") {
+        u32::from_str_radix(&hex.replace('_', ""), 16)
+    } else {
+        text.parse()
+    };
+    parsed.map_err(|_| format!("`{text}` isn't a layer mask; write it as a number such as 5 or 0b101"))
+}
+
+fn parse_on_off(text: &str) -> Result<bool, String> {
+    match text.to_lowercase().as_str() {
+        "on" | "true" | "yes" | "show" => Ok(true),
+        "off" | "false" | "no" | "hide" => Ok(false),
+        _ => Err(format!("`{text}` isn't on or off")),
+    }
+}
+
+impl PhysicsFilterArgs {
+    fn into_filter(self) -> agent::PhysicsFilter {
+        agent::PhysicsFilter { layers: self.layers, exclude: self.exclude, sensors: self.sensors }
+    }
+}
+
+#[derive(Subcommand)]
+enum RenderCommand {
+    /// Change a setting while the game runs: `z3d render set shadows.map_size 4096`.
+    Set {
+        /// The setting, such as `bloom` or `shadows.map_size` (`z3d render` lists them).
+        setting: String,
+        /// Its value, written as in z3d.toml: `4096`, `taa`, `{ min = 0.5, max = 1.0 }`.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Drop a change made while running, back to z3d.toml's and the presets' value.
+    Reset {
+        setting: String,
+    },
+    /// Run at a quality level (no higher than this platform's budget): mobile, handheld,
+    /// desktop or high. Its settings come from the look's values for that level. `auto` goes
+    /// back to the level the game picks for itself.
+    Level {
+        level: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum SavesCommand {
+    /// Print a slot's save file.
+    Show { slot: String },
+    /// Delete a slot's save.
+    Delete { slot: String },
+}
+
+#[derive(Subcommand)]
+enum AudioCommand {
+    /// Play a sound file (in assets/): `z3d audio play audio/jump.wav`.
+    Play {
+        file: String,
+        /// The bus to play it on (default: effects).
+        #[arg(long)]
+        bus: Option<String>,
+        /// Heard from a position in the world: x,y,z.
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+        #[arg(long)]
+        looping: bool,
+    },
+    /// Play music, crossfading from the music playing now.
+    Music {
+        file: String,
+        /// Seconds to crossfade over.
+        #[arg(long, default_value_t = 1.0)]
+        crossfade: f32,
+    },
+    /// Stop a sound (its entity's address), the music, or all sounds.
+    Stop {
+        /// An entity's address, `music` or `all`.
+        #[arg(default_value = "all")]
+        what: String,
+        /// Seconds to fade out over.
+        #[arg(long, default_value_t = 0.3)]
+        fade: f32,
+    },
+    /// Set the player's volume for a bus (or `master`), 0 to 1. Saved, as a player's settings are.
+    Volume { bus: String, volume: f32 },
+    /// Mute a bus (or `master`).
+    Mute { bus: String },
+    /// Unmute a bus (or `master`).
+    Unmute { bus: String },
+}
+
+#[derive(Subcommand)]
+enum NavCommand {
+    /// One agent (its address).
+    Show { entity: String },
+    /// Draw the navmesh, agents' paths and targets over the game (pictures show them).
+    Draw,
+    /// Stop drawing them.
+    Hide,
+    /// Send an agent to an entity (followed as it moves) or a point (x,y,z); none: stop it.
+    Go {
+        entity: String,
+        #[arg(allow_hyphen_values = true)]
+        to: Option<String>,
+    },
+    /// A path between two places (entities' addresses or x,y,z points).
+    Path {
+        #[arg(allow_hyphen_values = true)]
+        from: String,
+        #[arg(allow_hyphen_values = true)]
+        to: String,
+        /// The kind of agent (default: the first).
+        #[arg(long)]
+        kind: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum LightCommand {
+    /// How lit a point is: an entity's address, or x,y.
+    At {
+        #[arg(allow_hyphen_values = true)]
+        place: String,
+    },
+    /// Lit cameras show the light map alone (pictures show the lighting).
+    Map,
+    /// Lit cameras show the lit picture again.
+    Lit,
+    /// The ambient light: r,g,b from 0 to 1.
+    Ambient { color: String },
+}
+
+#[derive(Subcommand)]
+enum FxCommand {
+    /// One effect (its address).
+    Show { entity: String },
+    /// Start an effect emitting.
+    Play { entity: String },
+    /// Stop an effect emitting (its particles live on).
+    Stop { entity: String },
+    /// Emit some particles now (CPU effects).
+    Burst { entity: String, count: u32 },
+    /// Start an effect again from the beginning.
+    Restart { entity: String },
+    /// How fast an effect runs (1 is normal).
+    Speed { entity: String, speed: f32 },
+    /// Write a starter effect into the game (assets/fx/<name>.fx.toml) to change: fire,
+    /// smoke, sparks, explosion, dust, rain, snow, magic or hit.
+    Copy {
+        preset: String,
+        /// Where in assets/ (default: fx/<name>.fx.toml).
+        to: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AnimCommand {
+    /// One entity's animation (its address).
+    Show { entity: String },
+    /// Set a param: `z3d anim set Hero speed 3`, `z3d anim set Hero grounded false`.
+    Set { entity: String, param: String, value: String },
+    /// Set a trigger param: transitions it starts happen.
+    Trigger { entity: String, param: String },
+    /// Go to a state now, whatever the transitions say.
+    Go {
+        entity: String,
+        state: String,
+        #[arg(long, default_value = "base")]
+        layer: String,
+        /// Seconds to crossfade over.
+        #[arg(long, default_value_t = 0.0)]
+        fade: f32,
+    },
+    /// The animator's playback speed (1 is normal).
+    Speed { entity: String, speed: f32 },
+}
+
+#[derive(Subcommand)]
+enum InputCommand {
+    /// Hold an action at a value until released: `z3d input set move 0,1` (up),
+    /// `z3d input set jump 1`, `z3d input set zoom -0.5`.
+    Set {
+        action: String,
+        /// A number, or x,y for 2D actions.
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+        /// Which player (1 is the first).
+        #[arg(long, default_value_t = 1)]
+        player: usize,
+    },
+    /// Let go of an action held with `set`.
+    Release {
+        action: String,
+        #[arg(long, default_value_t = 1)]
+        player: usize,
+    },
+    /// Give an action new bindings (as a player rebinding it would; kept for the next run):
+    /// `z3d input bind jump K gamepad:South`.
+    Bind { action: String, bindings: Vec<String> },
+    /// Back to z3d.toml's bindings for an action, or every action.
+    Reset { action: Option<String> },
+    /// Turn a context's actions on or off: `z3d input context menu on`.
+    Context {
+        name: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Connect or disconnect z3d's virtual gamepad (an Xbox-style controller for testing).
+    Gamepad {
+        #[arg(value_parser = ["connect", "disconnect"])]
+        state: String,
+    },
+    /// Move the virtual gamepad's stick: `z3d input stick left 0,1` (up), `0,0` to let go.
+    Stick {
+        #[arg(value_parser = ["left", "right"])]
+        side: String,
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+    /// Pull the virtual gamepad's trigger: `z3d input trigger right 1`, `0` to let go.
+    Trigger {
+        #[arg(value_parser = ["left", "right"])]
+        side: String,
+        #[arg(default_value_t = 1.0)]
+        value: f32,
+    },
+}
+
 #[derive(Subcommand)]
 enum ToolchainAction {
     /// What's installed, its versions and how much disk it uses.
@@ -250,6 +1072,14 @@ enum SetupPlatform {
     Android,
     Windows,
     Linux,
+    /// Jolt Physics' source (otherwise downloaded by the first build of a game that picks Jolt).
+    Jolt,
+    /// NVIDIA PhysX's source (otherwise downloaded by the first build of a game that picks PhysX).
+    Physx,
+    /// SDL's source, for game controllers (otherwise downloaded by the first build).
+    Sdl,
+    /// Recast's source, for navigation (otherwise downloaded by the first build of a game with [navigation]).
+    Recast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -298,8 +1128,254 @@ fn main() -> ExitCode {
     let mut json = false;
     let result = match Cli::parse().command {
         Command::Link => link().map(|()| 0),
-        Command::New { path } => new_game(&path).map(|()| 0),
-        Command::Run { release, target, device, json: as_json, game_args } => {
+        Command::New { path, physics, look } => {
+            let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
+            new_game(&path, physics.engine(), look).map(|()| 0)
+        }
+        Command::Describe { address, all, json: as_json } => {
+            json = as_json;
+            agent::describe(&address, all, as_json)
+        }
+        Command::Set { address, target, value, dry_run, live, json: as_json } => {
+            json = as_json;
+            if live {
+                return finish(agent::set_live(&address, &target, value.as_deref(), as_json), json);
+            }
+            let change = match value {
+                Some(value) => {
+                    let (component, field) = agent::split_target(&target);
+                    if field.is_empty() {
+                        return finish(Err(format!("`{target}` isn't a field; write `Component.field`, or leave the value out to set a whole component")), json);
+                    }
+                    agent::Change::SetField { component, field, value }
+                }
+                None => agent::Change::SetComponent(target),
+            };
+            agent::change(&address, change, dry_run, as_json)
+        }
+        Command::Remove { address, component, dry_run, json: as_json } => {
+            json = as_json;
+            let change = match component {
+                Some(component) => agent::Change::RemoveComponent(component),
+                None => agent::Change::RemoveEntity,
+            };
+            agent::change(&address, change, dry_run, as_json)
+        }
+        Command::Spawn { parent, entity, dry_run, json: as_json } => {
+            json = as_json;
+            agent::change(&parent, agent::Change::Spawn(entity), dry_run, as_json)
+        }
+        Command::Shot { out, camera, size, colliders, from, at, json: as_json } => {
+            json = as_json;
+            agent::shot(out, camera.as_deref(), size, colliders, from.map(|from| (from, at.unwrap_or([0.0; 3]))), as_json)
+        }
+        Command::Render { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::RenderAction::Show,
+                Some(RenderCommand::Set { setting, value }) => agent::RenderAction::Set { path: setting, value },
+                Some(RenderCommand::Reset { setting }) => agent::RenderAction::Reset { path: setting },
+                Some(RenderCommand::Level { level }) => agent::RenderAction::Level { level },
+            };
+            agent::render(action, as_json)
+        }
+        Command::Save { slot, json: as_json } => {
+            json = as_json;
+            agent::saves(agent::SavesAction::Save { slot }, as_json)
+        }
+        Command::Load { slot, json: as_json } => {
+            json = as_json;
+            agent::saves(agent::SavesAction::Load { slot }, as_json)
+        }
+        Command::Saves { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::SavesAction::List,
+                Some(SavesCommand::Show { slot }) => agent::SavesAction::Show { slot },
+                Some(SavesCommand::Delete { slot }) => agent::SavesAction::Delete { slot },
+            };
+            agent::saves(action, as_json)
+        }
+        Command::Text { entity, json: as_json } => {
+            json = as_json;
+            agent::text(entity, as_json)
+        }
+        Command::Nav { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::NavAction::Show { entity: None },
+                Some(NavCommand::Show { entity }) => agent::NavAction::Show { entity: Some(entity) },
+                Some(NavCommand::Draw) => agent::NavAction::Draw { show: true },
+                Some(NavCommand::Hide) => agent::NavAction::Draw { show: false },
+                Some(NavCommand::Go { entity, to }) => agent::NavAction::Go { entity, to },
+                Some(NavCommand::Path { from, to, kind }) => agent::NavAction::Path { from, to, kind },
+            };
+            agent::nav(action, as_json)
+        }
+        Command::Light { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::LightAction::Show,
+                Some(LightCommand::At { place }) => agent::LightAction::At { place },
+                Some(LightCommand::Map) => agent::LightAction::LightMap { show: true },
+                Some(LightCommand::Lit) => agent::LightAction::LightMap { show: false },
+                Some(LightCommand::Ambient { color }) => agent::LightAction::Ambient { color },
+            };
+            agent::light(action, as_json)
+        }
+        Command::Fx { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::FxAction::Show { entity: None },
+                Some(FxCommand::Show { entity }) => agent::FxAction::Show { entity: Some(entity) },
+                Some(FxCommand::Play { entity }) => agent::FxAction::Play { entity, play: true },
+                Some(FxCommand::Stop { entity }) => agent::FxAction::Play { entity, play: false },
+                Some(FxCommand::Burst { entity, count }) => agent::FxAction::Burst { entity, count },
+                Some(FxCommand::Restart { entity }) => agent::FxAction::Restart { entity },
+                Some(FxCommand::Speed { entity, speed }) => agent::FxAction::Speed { entity, speed },
+                Some(FxCommand::Copy { preset, to }) => agent::FxAction::Copy { preset, to },
+            };
+            agent::fx(action, as_json)
+        }
+        Command::Anim { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::AnimAction::Show { entity: None },
+                Some(AnimCommand::Show { entity }) => agent::AnimAction::Show { entity: Some(entity) },
+                Some(AnimCommand::Set { entity, param, value }) => agent::AnimAction::Set { entity, param, value },
+                Some(AnimCommand::Trigger { entity, param }) => agent::AnimAction::Trigger { entity, param },
+                Some(AnimCommand::Go { entity, state, layer, fade }) => agent::AnimAction::Go { entity, state, layer, fade },
+                Some(AnimCommand::Speed { entity, speed }) => agent::AnimAction::Speed { entity, speed },
+            };
+            agent::anim(action, as_json)
+        }
+        Command::Audio { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::AudioAction::Show,
+                Some(AudioCommand::Play { file, bus, at, looping }) => agent::AudioAction::Play { file, bus, at, looping },
+                Some(AudioCommand::Music { file, crossfade }) => agent::AudioAction::Music { file, crossfade },
+                Some(AudioCommand::Stop { what, fade }) => agent::AudioAction::Stop { what, fade },
+                Some(AudioCommand::Volume { bus, volume }) => agent::AudioAction::Volume { bus, volume },
+                Some(AudioCommand::Mute { bus }) => agent::AudioAction::Mute { bus, muted: true },
+                Some(AudioCommand::Unmute { bus }) => agent::AudioAction::Mute { bus, muted: false },
+            };
+            agent::audio(action, as_json)
+        }
+        Command::Input { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::InputAction::Show,
+                Some(InputCommand::Set { action, value, player }) => agent::InputAction::Set { action, value, player },
+                Some(InputCommand::Release { action, player }) => agent::InputAction::Release { action, player },
+                Some(InputCommand::Bind { action, bindings }) => agent::InputAction::Bind { action, bindings },
+                Some(InputCommand::Reset { action }) => agent::InputAction::Reset { action },
+                Some(InputCommand::Context { name, state }) => agent::InputAction::Context { name, on: state == "on" },
+                Some(InputCommand::Gamepad { state }) => agent::InputAction::Gamepad { connect: state == "connect" },
+                Some(InputCommand::Stick { side, value }) => agent::InputAction::Stick { side, value },
+                Some(InputCommand::Trigger { side, value }) => agent::InputAction::Trigger { side, value },
+            };
+            agent::input(action, as_json)
+        }
+        Command::Physics { action, json: as_json } => {
+            json = as_json;
+            use agent::PhysicsAction as A;
+            let none = || agent::PhysicsFilter::default();
+            let (action, filter) = match action {
+                None => (A::Info, none()),
+                Some(PhysicsCommand::Ray { from, direction, max, all, filter }) => (A::Ray { from, direction, max, all }, filter.into_filter()),
+                Some(PhysicsCommand::Cast { shape, from, direction, rotation, max, filter }) => {
+                    (A::Cast { shape, from, direction, rotation, max }, filter.into_filter())
+                }
+                Some(PhysicsCommand::Overlaps { shape, at, rotation, filter }) => (A::Overlaps { shape, at, rotation }, filter.into_filter()),
+                Some(PhysicsCommand::Touching { address, with }) => (A::Touching { address, with }, none()),
+                Some(PhysicsCommand::Push { address, impulse, angular, at }) => (A::Push { address, impulse, angular, at }, none()),
+                Some(PhysicsCommand::Gravity { gravity }) => (A::Gravity { gravity }, none()),
+                Some(PhysicsCommand::Events { all }) => (A::Events { all }, none()),
+                Some(PhysicsCommand::Outlines { show }) => (A::Outlines { show }, none()),
+            };
+            agent::physics(action, filter, as_json)
+        }
+        Command::Pause { json: as_json } => {
+            json = as_json;
+            agent::clock("pause", 0, as_json)
+        }
+        Command::Step { steps, seconds, json: as_json } => {
+            json = as_json;
+            let steps = seconds.map_or(steps, |s| (s / agent::STEP_SECONDS).round().max(1.0) as u64);
+            agent::clock("step", steps, as_json)
+        }
+        Command::Resume { json: as_json } => {
+            json = as_json;
+            agent::clock("resume", 0, as_json)
+        }
+        Command::Click { address, json: as_json } => {
+            json = as_json;
+            agent::click(&address, as_json)
+        }
+        Command::Press { input, hold, release, json: as_json } => {
+            json = as_json;
+            agent::press(&input, hold, release, as_json)
+        }
+        Command::Playtest { file, twice, paused, exported, json: as_json } => {
+            json = as_json;
+            agent::playtest(&file, twice, paused, exported, as_json)
+        }
+        Command::Profile { seconds, json: as_json } => {
+            json = as_json;
+            agent::profile(seconds, as_json)
+        }
+        Command::Check { json: as_json } => {
+            json = as_json;
+            agent::check(as_json)
+        }
+        Command::Stop { json: as_json } => {
+            json = as_json;
+            agent::stop(as_json)
+        }
+        Command::Reload { scene, json: as_json } => {
+            json = as_json;
+            agent::reload(scene.as_deref(), as_json)
+        }
+        Command::Undo { json: as_json } => {
+            json = as_json;
+            agent::undo(false, as_json)
+        }
+        Command::Redo { json: as_json } => {
+            json = as_json;
+            agent::undo(true, as_json)
+        }
+        Command::Query { query, show, all, json: as_json } => {
+            json = as_json;
+            agent::query(&query, &show, all, as_json)
+        }
+        Command::Skills { action, json: as_json } => match action {
+            None => {
+                json = as_json;
+                skills::command(false, false, as_json)
+            }
+            Some(SkillsAction::Update { force, json: inner }) => {
+                json = as_json || inner;
+                skills::command(true, force, json)
+            }
+        },
+        Command::Model { file, json: as_json } => {
+            json = as_json;
+            model::command(&file, as_json)
+        }
+        Command::Docs { topic, item, json: as_json } => {
+            json = as_json;
+            docs::command(topic.as_deref(), item.as_deref(), as_json)
+        }
+        Command::Types { filter, json: as_json } => {
+            json = as_json;
+            agent::types(filter.as_deref(), as_json)
+        }
+        Command::Call { method, params, json: as_json } => {
+            json = as_json;
+            agent::call(&method, params.as_deref(), as_json)
+        }
+        Command::Run { release, target, device, json: as_json, headless, game_args } => {
             json = as_json;
             let (ios, android) = match target {
                 None => (false, false),
@@ -310,7 +1386,10 @@ fn main() -> ExitCode {
                     return finish(Err(format!("`z3d run --target {}` is not implemented yet", other.name())), json);
                 }
             };
-            run::run(&run::RunOptions { release, json: as_json, ios, android, device, game_args })
+            if headless && (ios || android) {
+                return finish(Err("--headless only applies to games run on this computer.".into()), json);
+            }
+            run::run(&run::RunOptions { release, json: as_json, ios, android, device, headless, game_args })
         }
         Command::Build { target, chip, simulator, arch, strip, lto, codegen_units, panic, json: as_json } => {
             json = as_json;
@@ -357,10 +1436,31 @@ fn main() -> ExitCode {
                 Some(SetupPlatform::Android) => android::setup(accept_licenses, as_json),
                 Some(SetupPlatform::Windows) => windows::setup(accept_licenses, as_json),
                 Some(SetupPlatform::Linux) => linux::setup(as_json),
+                Some(SetupPlatform::Jolt) => physics::setup_source(physics::PhysicsEngine::Jolt, as_json),
+                Some(SetupPlatform::Physx) => physics::setup_source(physics::PhysicsEngine::Physx, as_json),
+                Some(SetupPlatform::Sdl) => input::setup_sdl(as_json),
+                Some(SetupPlatform::Recast) => input::setup_recast(as_json),
             }
         }
     };
     finish(result, json)
+}
+
+/// `1,2.5,-3` → [1.0, 2.5, -3.0].
+fn parse_point(text: &str) -> Result<[f32; 3], String> {
+    let parts: Vec<&str> = text.split(',').map(str::trim).collect();
+    let numbers: Vec<f32> = parts.iter().filter_map(|p| p.parse::<f32>().ok()).collect();
+    match numbers[..] {
+        [x, y, z] if parts.len() == 3 => Ok([x, y, z]),
+        _ => Err(format!("`{text}` isn't a point: write three numbers, x,y,z (such as 0,8,-12)")),
+    }
+}
+
+/// `1920x1080` → (1920, 1080).
+fn parse_size(text: &str) -> Result<(u32, u32), String> {
+    let (width, height) = text.split_once(['x', 'X', '×']).ok_or("write the size as WIDTHxHEIGHT, such as 1280x720")?;
+    let number = |n: &str| n.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(format!("`{n}` isn't a size"));
+    Ok((number(width)?, number(height)?))
 }
 
 fn finish(result: engine::Result<u8>, json: bool) -> ExitCode {
@@ -395,8 +1495,8 @@ fn link() -> engine::Result<()> {
     Ok(())
 }
 
-fn new_game(path: &std::path::Path) -> engine::Result<()> {
-    let created = new::create(path)?;
+fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, look: z3d_presets::Look) -> engine::Result<()> {
+    let created = new::create(path, physics, look)?;
     println!(
         "Created {} at {}",
         created.project.name,
@@ -406,6 +1506,15 @@ fn new_game(path: &std::path::Path) -> engine::Result<()> {
         "Linked to z3d_engine {} and Bevy {} ({} crates patched).",
         created.engine.version, created.engine.bevy_version, created.patched_crates
     );
+    match physics {
+        Some(engine) => println!("Physics: {} (z3d.toml's [physics] picks it).", engine.name()),
+        None => println!("No physics engine (add one in z3d.toml's [physics])."),
+    }
+    println!("Look: {} (z3d.toml's [render] picks it).", look.key());
+    println!("Coding agents: AGENTS.md and {} skills (in .agents/skills and .claude/skills).", skills::SKILLS.len());
+    if let Some(engine) = physics {
+        physics::notices(&physics::PhysicsSettings { engine, ..Default::default() }, false);
+    }
     println!();
     println!("Next:");
     println!("  cd {}", path.display());

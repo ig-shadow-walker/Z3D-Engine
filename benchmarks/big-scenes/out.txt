@@ -1,0 +1,1 @@
+{"scene":"City","meshes":10001,"visible":9324,"load_s":3.36,"frame_ms":{"mean":6.845,"median":7.006,"p99":10.733},"main_ms":{"mean":2.883,"median":2.667,"p99":5.697},"render_ms":{"mean":6.528,"median":6.663,"p99":9.180},"bound":"render"}

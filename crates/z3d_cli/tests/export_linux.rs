@@ -83,9 +83,7 @@ fn exports_a_linux_program_folder_and_archive_per_processor() {
     let game = dir.join("linux-probe");
     fs::create_dir_all(game.join("assets")).unwrap();
     fs::write(game.join("assets/note.txt"), "hello").unwrap();
-    let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
-    let manifest = manifest.replace("[dependencies]", "[package.metadata.z3d]\ndisplay_name = \"Linux Probe\"\n\n[dependencies]");
-    fs::write(game.join("Cargo.toml"), manifest).unwrap();
+    fs::write(game.join("z3d.toml"), "[app]\ndisplay_name = \"Linux Probe\"\n").unwrap();
 
     let output = z3d(&["build", "--target", "linux", "--arch", "both", "--lto", "off", "--codegen-units", "16", "--json"], &game);
     assert_eq!(output.status.code(), Some(0), "stdout: {}\nstderr: {}", text(&output.stdout), text(&output.stderr));

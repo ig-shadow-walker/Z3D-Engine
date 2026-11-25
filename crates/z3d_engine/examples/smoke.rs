@@ -11,7 +11,7 @@ const EXIT_FRAME: u32 = 120;
 
 fn main() -> AppExit {
     App::new()
-        .add_plugins(Z3dPlugins.set(WindowPlugin {
+        .add_plugins(Z3dPlugins::default().set(WindowPlugin {
             primary_window: Some(Window {
                 title: "Z3D smoke test".into(),
                 resolution: (960, 540).into(),

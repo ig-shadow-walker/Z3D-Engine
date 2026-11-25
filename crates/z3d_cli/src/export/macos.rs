@@ -8,6 +8,7 @@
 //!   Contents/Info.plist        the app's name, identifier, version, minimum macOS
 //!   Contents/MacOS/<program>   the game
 //!   Contents/Resources/assets/ the game's assets/ folder (the engine looks here)
+//!   Contents/Resources/AppIcon.icns  the app icon, from the game's icon.png (if it has one)
 //! ```
 
 use std::fs;
@@ -79,8 +80,8 @@ pub fn export(chip: Option<Chip>, flags: OptimisationFlags, json: bool) -> Resul
     require_rust_targets(&engine, &archs.iter().map(|a| a.triple).collect::<Vec<_>>(), json)?;
     if info.placeholder_bundle_id && !json {
         eprintln!(
-            "Using the placeholder bundle identifier {}. Set your own under [package.metadata.z3d] \
-             in Cargo.toml: bundle_id = \"com.yourstudio.{}\"",
+            "Using the placeholder bundle identifier {}. Set your own under [app] \
+             in z3d.toml: bundle_id = \"com.yourstudio.{}\"",
             info.bundle_id, project.name
         );
     }
@@ -100,6 +101,7 @@ pub fn export(chip: Option<Chip>, flags: OptimisationFlags, json: bool) -> Resul
             env: Vec::new(),
             shared_library: false,
             final_args: Vec::new(),
+            trim_reflection: true,
         };
         let outcome = run::build(&project, &engine, &profile, json)?;
         run::report_build(&outcome, json);
@@ -182,7 +184,12 @@ pub fn bundle(project: &Project, info: &AppInfo, arch: &Arch, program: &Path) ->
     let installed_program = macos_dir.join(&info.executable);
     fs::copy(program, &installed_program)
         .map_err(|e| format!("Couldn't copy the game into {}: {e}", app.display()))?;
-    fs::write(contents.join("Info.plist"), info_plist(info, arch))
+    let icon = project.dir.join(super::ios::ICON_FILE);
+    let has_icon = icon.is_file();
+    if has_icon {
+        fs::write(resources.join("AppIcon.icns"), icns(&icon)?).map_err(|e| format!("Couldn't write the app icon: {e}"))?;
+    }
+    fs::write(contents.join("Info.plist"), info_plist(info, arch, has_icon))
         .map_err(|e| format!("Couldn't write Info.plist: {e}"))?;
 
     let assets = project.dir.join("assets");
@@ -192,8 +199,27 @@ pub fn bundle(project: &Project, info: &AppInfo, arch: &Arch, program: &Path) ->
     Ok(app)
 }
 
-pub fn info_plist(info: &AppInfo, arch: &Arch) -> String {
-    let entries = [
+/// A Mac icon file (.icns) from a PNG: the image at 128, 256, 512 and 1024 pixels, each
+/// stored as PNG (which macOS reads for those sizes).
+pub fn icns(png: &Path) -> Result<Vec<u8>> {
+    let image = image::open(png).map_err(|e| format!("Couldn't read {} (the app icon, a 1024×1024 PNG): {e}", png.display()))?;
+    let mut entries = Vec::new();
+    for (kind, size) in [(b"ic07", 128u32), (b"ic08", 256), (b"ic09", 512), (b"ic10", 1024)] {
+        let resized = image.resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+        let mut data = Vec::new();
+        resized.write_to(&mut io::Cursor::new(&mut data), image::ImageFormat::Png).map_err(|e| format!("Couldn't make the app icon: {e}"))?;
+        entries.extend_from_slice(kind);
+        entries.extend_from_slice(&(data.len() as u32 + 8).to_be_bytes());
+        entries.extend_from_slice(&data);
+    }
+    let mut file = b"icns".to_vec();
+    file.extend_from_slice(&(entries.len() as u32 + 8).to_be_bytes());
+    file.extend_from_slice(&entries);
+    Ok(file)
+}
+
+pub fn info_plist(info: &AppInfo, arch: &Arch, icon: bool) -> String {
+    let mut entries = vec![
         ("CFBundleDevelopmentRegion", "en".to_string()),
         ("CFBundleDisplayName", info.display_name.clone()),
         ("CFBundleExecutable", info.executable.clone()),
@@ -206,6 +232,9 @@ pub fn info_plist(info: &AppInfo, arch: &Arch) -> String {
         ("LSApplicationCategoryType", "public.app-category.games".to_string()),
         ("LSMinimumSystemVersion", arch.min_macos.to_string()),
     ];
+    if icon {
+        entries.push(("CFBundleIconFile", "AppIcon".to_string()));
+    }
     let mut plist = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
          <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -261,7 +290,8 @@ mod tests {
             executable: "rock".into(),
             orientation: crate::export::Orientation::Any,
         };
-        let plist = info_plist(&info, &INTEL);
+        let plist = info_plist(&info, &INTEL, true);
+        assert!(plist.contains("<key>CFBundleIconFile</key>\n\t<string>AppIcon</string>"));
         assert!(plist.contains("<string>Rock &amp; Roll &lt;3</string>"), "{plist}");
         assert!(plist.contains("<key>CFBundleExecutable</key>\n\t<string>rock</string>"), "{plist}");
         assert!(plist.contains("<key>LSMinimumSystemVersion</key>\n\t<string>10.15</string>"), "{plist}");

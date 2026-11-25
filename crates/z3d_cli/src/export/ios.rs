@@ -77,6 +77,7 @@ pub fn export(simulator: bool, flags: OptimisationFlags, json: bool) -> Result<u
         env: build_env(&min_ios(&engine)?),
         shared_library: false,
         final_args: Vec::new(),
+        trim_reflection: true,
     };
     let Some(program) = build_program(&project, &engine, &profile, json)? else {
         return Ok(1);
@@ -130,8 +131,8 @@ pub fn check_ready(project: &Project, engine: &Engine, target: &IosBuild, json: 
     let info = AppInfo::read(project)?;
     if info.placeholder_bundle_id && !json {
         eprintln!(
-            "Using the placeholder bundle identifier {}. Set your own under [package.metadata.z3d] \
-             in Cargo.toml: bundle_id = \"com.yourstudio.{}\"",
+            "Using the placeholder bundle identifier {}. Set your own under [app] \
+             in z3d.toml: bundle_id = \"com.yourstudio.{}\"",
             info.bundle_id, project.name
         );
     }
@@ -226,6 +227,8 @@ fn info_plist(info: &AppInfo, target: &IosBuild, sdk: &SdkVersion, min_ios: &str
         ),
     };
     let entries = vec![
+        // iPhones with 120 Hz screens hold apps to 60 frames a second without this.
+        ("CADisableMinimumFrameDurationOnPhone", Bool(true)),
         ("CFBundleDevelopmentRegion", s("en")),
         ("CFBundleDisplayName", s(&info.display_name)),
         ("CFBundleExecutable", s(&info.executable)),
@@ -422,6 +425,7 @@ mod tests {
         assert!(plist.contains("<key>DTSDKName</key>\n\t<string>iphonesimulator27.2</string>"), "{plist}");
         assert!(plist.contains("<key>UIApplicationSceneManifest</key>"), "{plist}");
         assert!(plist.contains("<key>UISceneConfigurationName</key>"), "{plist}");
+        assert!(plist.contains("<key>CADisableMinimumFrameDurationOnPhone</key>\n\t<true/>"), "120 Hz on iPhones: {plist}");
         assert!(plist.contains("<string>iPhoneSimulator</string>"), "{plist}");
         assert!(plist.contains("<integer>2</integer>"), "{plist}");
         assert!(plist.ends_with("\n</dict>\n</plist>\n"), "{plist}");

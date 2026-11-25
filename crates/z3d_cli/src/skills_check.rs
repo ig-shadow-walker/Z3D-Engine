@@ -1,0 +1,449 @@
+//! Checks the skills against the engine, so they can't silently go stale: every `z3d`
+//! command they show parses with z3d's own command line (and its queries with z3d's query
+//! parser), every type they name exists in the engine or Bevy (and its fields and variants,
+//! for z3d's own types), every `z3d docs` topic and item exists, and every example file
+//! (z3d.toml, playtests, scene files) is valid.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use clap::error::ErrorKind;
+
+use crate::skills::{SKILLS, split_frontmatter};
+
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+}
+
+/// Words written in backticks that look like type names but aren't: key and button names,
+/// file kinds and the like.
+const NOT_TYPES: &[&str] = &[
+    // Keys and buttons, as `z3d press` and bindings name them.
+    "Space", "Enter", "Escape", "Shift", "Tab", "Up", "Down", "Left", "Right", "Backspace",
+    "South", "East", "West", "North", "Start", "Select", "LeftTrigger", "RightTrigger",
+    "LeftShoulder", "RightShoulder", "LeftStick", "RightStick", "DPadUp", "DPadDown",
+    "DPadLeft", "DPadRight", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "ControlLeft",
+    "ShiftLeft", "KeyW", "KeyA", "KeyS", "KeyD",
+    // Platforms and tools.
+    "Xcode", "Android", "Windows", "Linux", "macOS", "Metal", "Vulkan", "DirectX", "Rosetta",
+    "PowerShell", "SmartScreen", "Gatekeeper", "TestFlight",
+];
+
+/// Every type name (and enum variant) in a folder of Rust source.
+fn scan_types(dir: &Path, names: &mut HashSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let file = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if !["target", ".git", "examples", "benches", "tests", "assets", "node_modules"].contains(&file.as_str()) {
+                scan_types(&path, names);
+            }
+            continue;
+        }
+        if !file.ends_with(".rs") {
+            continue;
+        }
+        let Ok(source) = fs::read_to_string(&path) else { continue };
+        let mut in_enum: i32 = -1;
+        let mut depth: i32 = 0;
+        for line in source.lines() {
+            let code = line.split("//").next().unwrap_or("");
+            let words: Vec<&str> = code.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter(|w| !w.is_empty()).collect();
+            for pair in words.windows(2) {
+                if ["struct", "enum", "trait", "type", "union"].contains(&pair[0]) {
+                    names.insert(pair[1].to_string());
+                }
+                if pair[0] == "enum" {
+                    in_enum = depth;
+                }
+            }
+            // Variants: capitalised first words of lines one level inside an enum.
+            if in_enum >= 0 && depth == in_enum + 1 {
+                if let Some(first) = words.first() {
+                    if first.chars().next().is_some_and(|c| c.is_uppercase()) && !code.trim_start().starts_with('#') {
+                        names.insert(first.to_string());
+                    }
+                }
+            }
+            for c in code.chars() {
+                match c {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth <= in_enum {
+                            in_enum = -1;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+fn known_types() -> HashSet<String> {
+    let root = repo_root();
+    let mut names = HashSet::new();
+    for krate in ["z3d_engine", "z3d_physics", "z3d_presets", "z3d_bsn"] {
+        scan_types(&root.join("crates").join(krate).join("src"), &mut names);
+    }
+    // The template game's own (`Spin`).
+    scan_types(&root.join("templates/game/src"), &mut names);
+    let engine = crate::engine::Engine::find().expect("the engine checkout");
+    scan_types(&engine.bevy_fork.join("crates"), &mut names);
+    scan_types(&engine.bevy_fork.join("src"), &mut names);
+    names
+}
+
+/// Splits a command line as a shell would (quotes, no expansions).
+fn shell_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote: Option<char> = None;
+    let mut started = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some('"') if c == '\\' => {
+                if let Some(next) = chars.next() {
+                    word.push(next);
+                }
+            }
+            Some(_) => word.push(c),
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            None => {
+                word.push(c);
+                started = true;
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    words
+}
+
+/// Checks one command: it parses with some value for each `<placeholder>`. None when fine.
+fn check_command(line: &str) -> Option<String> {
+    let line = line.trim();
+    // Shell plumbing after the command (`| head`, `&&`, `2>&1`).
+    let line = line.split(" | ").next().unwrap_or(line).split(" && ").next().unwrap_or(line).split(" 2>").next().unwrap_or(line).trim();
+    let words = shell_words(line);
+    let holes: Vec<usize> = words.iter().enumerate().filter(|(_, w)| w.contains('<') && w.contains('>')).map(|(i, _)| i).collect();
+    const DUMMIES: &[&str] = &["1", "x", "1,2,3", "scenes/main.bsn", "run", "macos", "physics", "fire", "on"];
+    let tries = DUMMIES.len().pow(holes.len() as u32).min(4096);
+    let mut first_error = String::new();
+    for attempt in 0..tries {
+        let mut filled = words.clone();
+        let mut n = attempt;
+        for &hole in &holes {
+            let dummy = DUMMIES[n % DUMMIES.len()];
+            n /= DUMMIES.len();
+            let word = &words[hole];
+            let (start, end) = (word.find('<').unwrap(), word.rfind('>').unwrap());
+            filled[hole] = format!("{}{dummy}{}", &word[..start], &word[end + 1..]);
+        }
+        match crate::Cli::try_parse_from(&filled) {
+            Ok(cli) => {
+                if let crate::Command::Query { query, .. } = &cli.command {
+                    if holes.is_empty() {
+                        if let Err(e) = z3d_bsn::parse_query(query) {
+                            return Some(format!("`{line}`: the query doesn't parse: {}", e.display("query", query)));
+                        }
+                    }
+                }
+                return None;
+            }
+            Err(e) if matches!(
+                e.kind(),
+                ErrorKind::MissingRequiredArgument | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand | ErrorKind::DisplayHelp | ErrorKind::DisplayVersion | ErrorKind::MissingSubcommand
+            ) =>
+            {
+                return None;
+            }
+            Err(e) => {
+                if first_error.is_empty() {
+                    first_error = e.to_string().lines().next().unwrap_or("").to_string();
+                }
+            }
+        }
+    }
+    Some(format!("`{line}` isn't a z3d command: {first_error}"))
+}
+
+/// Inline code spans (outside fenced blocks), and fenced blocks as (language, first line, text).
+fn markdown_parts(body: &str) -> (Vec<String>, Vec<(String, String)>) {
+    let mut spans = Vec::new();
+    let mut blocks = Vec::new();
+    let mut fence: Option<(String, String)> = None;
+    for line in body.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            match fence.take() {
+                Some(block) => blocks.push(block),
+                None => fence = Some((rest.trim().to_string(), String::new())),
+            }
+            continue;
+        }
+        if let Some((_, text)) = &mut fence {
+            text.push_str(line);
+            text.push('\n');
+            continue;
+        }
+        let mut parts = line.split('`');
+        parts.next();
+        while let (Some(code), Some(_)) = (parts.next(), parts.next().or(Some(""))) {
+            spans.push(code.to_string());
+        }
+    }
+    (spans, blocks)
+}
+
+/// A temporary folder of its own.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("z3d-skills-check-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
+    let first = text.lines().next().unwrap_or("").trim();
+    match language {
+        "toml" => {
+            if let Err(e) = text.parse::<toml::Table>() {
+                problems.push(format!("a toml block ({first}) isn't valid TOML: {e}"));
+                return;
+            }
+            if first == "# z3d.toml" {
+                let dir = scratch("settings");
+                fs::write(dir.join("z3d.toml"), text).unwrap();
+                let table: toml::Table = text.parse().unwrap();
+                if let Some(scene) = table.get("start_scene").and_then(|s| s.as_str()) {
+                    let file = dir.join("assets").join(scene);
+                    fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    fs::write(file, "").unwrap();
+                }
+                let project = crate::engine::Project { dir: dir.clone(), name: "check".into() };
+                if let Err(e) = crate::settings::Settings::read(&project) {
+                    problems.push(format!("a z3d.toml example isn't valid: {e}"));
+                }
+                let _ = fs::remove_dir_all(&dir);
+            } else if first.starts_with("# playtests/") {
+                let dir = scratch("playtest");
+                let path = dir.join("test.toml");
+                fs::write(&path, text).unwrap();
+                if let Err(e) = crate::agent::playtest::Playtest::read(&path) {
+                    problems.push(format!("the playtest example {first} isn't valid: {e}"));
+                }
+                let _ = fs::remove_dir_all(&dir);
+            } else if !first.starts_with("# ") {
+                problems.push(format!("a toml block doesn't start with `# <file>` saying which file it is (it starts `{first}`)"));
+            }
+        }
+        "bsn" => {
+            // A whole scene file, or entities as they'd be written in a `Children [ ... ]` list.
+            if let Err(e) = z3d_bsn::parse(text) {
+                let as_children = format!("#Root\nChildren [\n{text}\n]\n");
+                if z3d_bsn::parse(&as_children).is_err() {
+                    problems.push(format!("a bsn block doesn't parse: {}", e.display("example", text)));
+                }
+            }
+        }
+        "bash" | "sh" | "shell" | "console" => {
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with("z3d ") {
+                    if let Some(problem) = check_command(line) {
+                        problems.push(problem);
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn skills_match_the_engine() {
+    let root = repo_root();
+    // Every folder is listed, and every listed skill has a folder.
+    let folders: HashSet<String> = fs::read_dir(root.join("templates/skills")).unwrap().flatten().filter(|e| e.path().join("SKILL.md").is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    let listed: HashSet<String> = SKILLS.iter().map(|s| s.name.to_string()).collect();
+    assert_eq!(folders, listed, "templates/skills and skills::SKILLS must list the same skills");
+
+    let types = known_types();
+    let topics: Vec<crate::docs::TopicDocs> = crate::docs::TOPICS.iter().map(|t| crate::docs::read(&root, t).unwrap()).collect();
+    let z3d_items: Vec<&crate::docs::Item> = topics.iter().flat_map(|t| t.items.iter()).collect();
+
+    let mut all_problems = Vec::new();
+    for skill in SKILLS {
+        let mut problems = Vec::new();
+        let Some((front, body)) = split_frontmatter(skill.source) else {
+            all_problems.push(format!("{}: SKILL.md must start with `---` frontmatter", skill.name));
+            continue;
+        };
+        let front: serde_yaml_lite::Front = serde_yaml_lite::parse(front);
+        if front.name.as_deref() != Some(skill.name) {
+            problems.push(format!("the frontmatter's name must be `{}`", skill.name));
+        }
+        match front.description.as_deref() {
+            None | Some("") => problems.push("the frontmatter needs a description".into()),
+            Some(d) if d.len() > 1024 => problems.push(format!("the description is {} characters; the limit is 1024", d.len())),
+            _ => {}
+        }
+        if front.other.iter().any(|k| k == "metadata") {
+            problems.push("the frontmatter can't have `metadata`: z3d adds it".into());
+        }
+
+        let (spans, blocks) = markdown_parts(body);
+        for span in &spans {
+            let span = span.trim();
+            if span.starts_with("z3d ") {
+                if let Some(problem) = check_command(span) {
+                    problems.push(problem);
+                }
+                // `z3d docs <topic> [<Item>]`.
+                let words = shell_words(span);
+                if words.get(1).map(String::as_str) == Some("docs") {
+                    if let Some(topic) = words.get(2).filter(|w| !w.contains('<')) {
+                        let item = words.get(3).filter(|w| !w.contains('<'));
+                        match crate::docs::topic(topic) {
+                            Some(t) => {
+                                if let Some(item) = item {
+                                    let docs = topics.iter().find(|d| d.topic == t.name).unwrap();
+                                    if !docs.items.iter().any(|i| &i.name == item) {
+                                        problems.push(format!("`{span}`: the {topic} topic has no item {item}"));
+                                    }
+                                }
+                            }
+                            None if item.is_none() => {
+                                if !z3d_items.iter().any(|i| &i.name == topic) {
+                                    problems.push(format!("`{span}`: no topic or item is called {topic}"));
+                                }
+                            }
+                            None => problems.push(format!("`{span}`: there's no topic {topic}")),
+                        }
+                    }
+                }
+                continue;
+            }
+            // File names (`Cargo.toml`, `Fox.glb`) aren't types.
+            if span.rsplit_once('.').is_some_and(|(_, ext)| ["toml", "rs", "md", "bsn", "json", "png", "glb", "gltf", "ogg", "wav", "mp3", "ttf", "otf", "lock"].contains(&ext)) {
+                continue;
+            }
+            // A type, or a type's field or variant: `Light2d`, `Light2d.radius`, `Visibility::Hidden`.
+            let first = span.split(['.', ':', '<', '(', ' ', '{']).next().unwrap_or("");
+            let looks_like_type = first.len() > 1
+                && first.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                && first.chars().all(|c| c.is_ascii_alphanumeric())
+                && first.chars().any(|c| c.is_ascii_lowercase());
+            if !looks_like_type || NOT_TYPES.contains(&first) {
+                continue;
+            }
+            if !types.contains(first) {
+                problems.push(format!("`{span}`: there's no type {first} in the engine or Bevy"));
+                continue;
+            }
+            // Fields and variants of z3d's own types.
+            let rest = &span[first.len()..];
+            let member = if let Some(field) = rest.strip_prefix('.') {
+                Some((field.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), false))
+            } else if let Some(variant) = rest.strip_prefix("::") {
+                Some((variant.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), true))
+            } else {
+                None
+            };
+            let Some((member, is_path)) = member else { continue };
+            if member.is_empty() || (is_path && member.chars().next().is_some_and(|c| c.is_lowercase())) {
+                // `Type::new(...)`: a function; methods aren't checked.
+                continue;
+            }
+            let owners: Vec<&&crate::docs::Item> = z3d_items.iter().filter(|i| i.name == first).collect();
+            if owners.is_empty() {
+                continue;
+            }
+            let found = owners.iter().any(|item| {
+                item.members.iter().any(|m| {
+                    let sig = m.signature.trim_start_matches("pub ");
+                    let name: String = sig.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                    name == member
+                }) || item.signature.contains(&format!("({member}")) // tuple newtypes: `.0`
+                    || member.chars().all(|c| c.is_ascii_digit())
+            });
+            if !found {
+                problems.push(format!("`{span}`: {first} has no {} {member}", if is_path { "variant" } else { "field" }));
+            }
+        }
+        for (language, text) in &blocks {
+            check_block(language, text, &mut problems);
+        }
+        all_problems.extend(problems.into_iter().map(|p| format!("{}: {p}", skill.name)));
+    }
+
+    // AGENTS.md's commands too.
+    let agents = crate::skills::agents_file("Check");
+    let (spans, _) = markdown_parts(&agents);
+    for span in spans.iter().filter(|s| s.starts_with("z3d ")) {
+        if let Some(problem) = check_command(span) {
+            all_problems.push(format!("AGENTS.md: {problem}"));
+        }
+    }
+
+    assert!(all_problems.is_empty(), "The skills don't match the engine:\n  {}", all_problems.join("\n  "));
+}
+
+/// Just enough YAML for SKILL.md frontmatter: top-level `key: value` lines.
+mod serde_yaml_lite {
+    pub struct Front {
+        pub name: Option<String>,
+        pub description: Option<String>,
+        pub other: Vec<String>,
+    }
+
+    pub fn parse(text: &str) -> Front {
+        let mut front = Front { name: None, description: None, other: Vec::new() };
+        for line in text.lines() {
+            if line.starts_with(' ') || line.trim().is_empty() {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else { continue };
+            let value = value.trim().trim_matches('"').to_string();
+            match key.trim() {
+                "name" => front.name = Some(value),
+                "description" => front.description = Some(value),
+                other => front.other.push(other.to_string()),
+            }
+        }
+        front
+    }
+}
+
+#[test]
+fn the_check_catches_mistakes() {
+    assert!(check_command("z3d shot").is_none());
+    assert!(check_command("z3d nav go <agent> <place>").is_none());
+    assert!(check_command("z3d teleport Hero").is_some(), "an unknown command");
+    assert!(check_command("z3d shot --colour").is_some(), "an unknown flag");
+    assert!(check_command("z3d query \"Health.current <\"").is_some(), "a broken query");
+    let mut problems = Vec::new();
+    check_block("toml", "# z3d.toml\n[physics]\nengine = \"havok\"\n", &mut problems);
+    check_block("toml", "# playtests/x.toml\n[[steps]]\nwait = 1\npress = \"Space\"\n", &mut problems);
+    check_block("bsn", "#A\nTransform {\n", &mut problems);
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    let types = known_types();
+    assert!(types.contains("Light2d") && types.contains("Transform") && types.contains("Hidden") && !types.contains("Teleporter"));
+}

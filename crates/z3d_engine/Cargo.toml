@@ -6,8 +6,91 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Watches the game's asset files while it runs, so changed scene files (and other assets)
+# reload. `z3d run` turns it on; exported games leave it off.
+live_reload = ["bevy/file_watcher"]
+# Lets `z3d` and agents look into the running game and change it, and run it without a
+# window (see src/agent). `z3d run` turns it on; exported games leave it off.
+agent = ["bevy/bevy_remote", "dep:serde_json", "dep:skrifa"]
+# Everything `z3d run` adds for development.
+dev = ["live_reload", "agent"]
+# The physics engine, one per game. z3d turns on the one z3d.toml's [physics] picks (it
+# keeps this game's Cargo.toml in step), so only that engine is built into the game.
+avian3d = ["z3d_physics/avian3d"]
+avian2d = ["z3d_physics/avian2d"]
+rapier3d = ["z3d_physics/rapier3d"]
+rapier2d = ["z3d_physics/rapier2d"]
+jolt = ["z3d_physics/jolt"]
+physx = ["z3d_physics/physx"]
+# 3D drawing: lit 3D materials, 3D lights and shadows, glTF models (placed with Bevy's
+# WorldAssetRoot), the toon look. z3d turns it
+# on unless z3d.toml's [render] says `3d = false` (2D games), which makes those games smaller.
+3d = ["bevy/3d_bevy_render", "bevy/bevy_world_serialization"]
+# Raytraced lighting (Bevy Solari), for the raytraced look. z3d turns it on when z3d.toml's
+# [render] picks that look, so other games don't build it in.
+raytraced = ["3d", "bevy/bevy_solari"]
+# Line breaks between words in scripts written without spaces (Chinese, Japanese, Thai, Khmer,
+# Lao, Burmese), from word lists built into the game (about 3 MB). z3d turns it on when z3d.toml's [text]
+# asks for it (complex_scripts = true); without it those lines break between any characters.
+complex_scripts = ["bevy/complex_script_segmentation"]
+# Navigation (Recast and Detour, built from source). z3d turns it on when z3d.toml has a
+# [navigation] table.
+navigation = ["dep:z3d_recast_sys"]
+# Timings of every system and drawing pass, written to trace-<process id>.json when the game
+# ends (open it in https://ui.perfetto.dev). For finding what makes a game slow; tracing
+# itself costs time, so leave it off in exported games.
+trace = ["bevy/trace_chrome"]
+
 [dependencies]
-bevy = { workspace = true }
+# The parts of Bevy games use. Left out: Bevy's audio (z3d plays sound with Kira, src/audio),
+# its gilrs controller support (z3d reads controllers through SDL, src/input), the system
+# information plugin and WebGL.
+bevy = { workspace = true, features = [
+  # The app, assets, logging, states, and every reflected type registered by itself (scene
+  # files, agents and save games find types through that).
+  "std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_state", "reflect_auto_register",
+  # Windows, the clipboard, the built-in font, cursors, controllers (as Bevy's Gamepad).
+  "bevy_winit", "x11", "wayland", "bevy_clipboard", "default_font", "custom_cursor", "gamepad",
+  # Device fonts as the fallback for every script a game's own fonts don't cover.
+  "system_font_discovery",
+  # Scenes (z3d's scene files are built on them), and clicking or tapping things (UI buttons,
+  # sprites, meshes).
+  "bevy_scene", "picking",
+  # Drawing: 2D, UI and its widgets, anti-aliasing and tonemapping (3D is the `3d` feature).
+  "2d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_input_focus",
+  "bevy_anti_alias", "smaa_luts", "tonemapping_luts", "zstd_rust",
+] }
+# Bevy's text layout, for finding characters no font covers (src/text.rs).
+parley = { version = "0.11", default-features = false }
+fontique = { version = "0.11", default-features = false }
+# Reads scene files (`.bsn`).
+z3d_bsn = { path = "../z3d_bsn" }
+# Physics: one interface over the physics engine the game picks.
+z3d_physics = { path = "../z3d_physics" }
+# The looks and budgets, and the game's render settings on top of them.
+z3d_presets = { path = "../z3d_presets" }
+# Game audio: mixer tracks with effects, fades, 3D sound, streaming (see src/audio).
+kira = { version = "0.12", default-features = false, features = ["cpal", "mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
+# Kira's positions and rotations.
+mint = "0.5"
+# The GPU's kind (integrated, discrete...), to pick a quality level for it: Bevy's own copy.
+wgpu-types = { version = "30", default-features = false }
+# Reads the game's settings (`z3d.toml`).
+serde = { workspace = true }
+toml = { workspace = true, default-features = false, features = ["parse", "serde", "preserve_order"] }
+serde_json = { workspace = true, optional = true }
+z3d_recast_sys = { path = "../z3d_recast_sys", optional = true }
+# Font names, for `z3d text` (agent).
+skrifa = { version = "0.44", optional = true, default-features = false, features = ["std"] }
+
+# Game controllers through SDL 3's controller code (Android's come through its activity).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+z3d_sdl_sys = { path = "../z3d_sdl_sys" }
+
+# iPhone and iPad: the audio session (whether the silent switch quiets the game).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
 
 # On Android, games are hosted by GameActivity, which Google recommends for games
 # (proper keyboard and text input).
@@ -16,6 +99,8 @@ bevy = { workspace = true, features = ["android-game-activity"] }
 # Already used by Bevy on Android: calling into the app's Java side, and system calls.
 jni = "0.22"
 libc = "0.2"
+# The game's Android window, to ask for the screen's high refresh rates (render/pace.rs).
+raw-window-handle = "0.6"
 
 # blake3 (Bevy hashes assets with it) compiles C for its AVX-512 code on Windows, which
 # cross-compiling from a Mac or Linux PC has no compiler for. Its pure-Rust version still
@@ -26,4 +111,10 @@ blake3 = { version = "1", features = ["pure"] }
 # On Linux, load Wayland when the game starts instead of linking it, like X11 and Vulkan,
 # so games also run on systems without Wayland installed.
 [target.'cfg(target_os = "linux")'.dependencies]
+# Linux finds its fonts with fontconfig, loaded when the game starts rather than linked.
+fontique = { version = "0.11", default-features = false, features = ["fontconfig-dlopen"] }
 winit = { version = "0.30", default-features = false, features = ["wayland-dlopen"] }
+
+# The engine's own tests and examples draw in 3D too.
+[dev-dependencies]
+z3d_engine = { path = ".", features = ["3d"] }

@@ -229,6 +229,23 @@ impl Engine {
         if let Some(fork) = self.winit_fork.as_ref().filter(|fork| winit_fits(&fork.version)) {
             all.push(PatchedCrate { name: "winit".into(), path: fork.path.clone() });
         }
+        // The fork's other patched libraries (patches/<name>; its README says why each is
+        // there), such as wgpu-hal. winit is handled above.
+        let mut patches = Vec::new();
+        if let Ok(entries) = fs::read_dir(self.bevy_fork.join("patches")) {
+            for entry in entries.flatten() {
+                let manifest_path = entry.path().join("Cargo.toml");
+                if !manifest_path.is_file() {
+                    continue;
+                }
+                let manifest = read_manifest(&manifest_path)?;
+                if let Some(name) = package_field(&manifest, "name").filter(|name| *name != "winit") {
+                    patches.push(PatchedCrate { name: name.to_string(), path: entry.path() });
+                }
+            }
+        }
+        patches.sort_by(|a, b| a.name.cmp(&b.name));
+        all.extend(patches);
         Ok(all)
     }
 }

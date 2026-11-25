@@ -75,7 +75,7 @@ pub fn export(arch: Option<ArchChoice>, flags: OptimisationFlags, json: bool) ->
             release: true,
             target: Some(arch.triple.to_string()),
             extra_args: flags.cargo_args(),
-            env: tools.cargo_env(arch)?,
+            env: [tools.cargo_env(arch)?, tools.c_env(&engine, arch, json)?].concat(),
             shared_library: false,
             // A game opens its own window: no console window behind it. Rust's usual
             // `main` stays the starting point.
@@ -84,6 +84,7 @@ pub fn export(arch: Option<ArchChoice>, flags: OptimisationFlags, json: bool) ->
                 "-Clink-arg=/ENTRY:mainCRTStartup".into(),
                 format!("-Clink-arg={}", res.display()),
             ],
+            trim_reflection: true,
         };
         let outcome = run::build(&project, &engine, &profile, json)?;
         run::report_build(&outcome, json);

@@ -1,0 +1,71 @@
+# The game's settings. The game compiles them in (see src/lib.rs), and z3d reads them when
+# exporting. z3d checks this file before every build.
+
+# The scene spawned when the game starts, in assets/.
+start_scene = "scenes/main.bsn"
+
+[app]
+# The name people see.
+display_name = "{{display_name}}"
+# The app's unique identifier on phones and app stores, in reverse-domain form. Change it to
+# your own before publishing, such as "com.yourstudio.{{name}}".
+bundle_id = "com.example.{{name}}"
+
+[window]
+# On computers. Phones and tablets fill the screen.
+width = 1280
+height = 720
+
+[mobile]
+# Which ways a phone or tablet can be held: "landscape", "portrait" or "any".
+orientation = "any"
+
+# The app icon is icon.png in this folder: a 1024×1024 PNG.
+
+{{physics}}
+{{render}}
+
+[input.actions]
+# What the player does, and what does it: keys, mouse ("mouse:Left", "mouse:Motion") and
+# gamepad buttons named by position ("gamepad:South" is Xbox A, PlayStation Cross; sticks are
+# "gamepad:LeftStick"). Read them in code with Res<Actions>: actions.just_pressed("jump"),
+# actions.axis("move"). Players can rebind them in the game; `z3d input` shows them all.
+move = ["WASD", "Arrows", "gamepad:LeftStick"]
+jump = ["Space", "gamepad:South"]
+pause = ["Escape", "gamepad:Start"]
+
+# Sound: every sound plays on a mixer group (bus): music, effects, voice and ui, unless you
+# list your own. Players' own volumes are saved; `z3d audio` shows what's playing.
+# [audio.buses]
+# music = { volume = 0.8, ducked_by = "voice" }   # quieter while voices play
+# effects = { reverb = 0.1 }
+# voice = {}
+# ui = {}
+
+# The game's fonts, files in assets/. Without them, text uses Bevy's built-in font, and the
+# device's fonts for every other script and emoji. `z3d text` shows which font drew each text
+# and any characters no font has.
+# [text]
+# font = ["fonts/Main-Regular.ttf", "fonts/Main-Bold.ttf"]  # one family's files
+# fallbacks = { Arabic = "fonts/Arabic.ttf", Japanese = "fonts/Japanese.otf", Emoji = "fonts/Emoji.ttf" }
+# system_fonts = true     # false: the same look on every device, only the game's fonts
+# complex_scripts = false # true: Chinese, Japanese, Thai, Khmer, Lao and Burmese lines break
+#                         # between words (word lists built into the game: about 3 MB)
+
+# Exports keep only the Bevy types the game uses registered for reflection (about a fifth
+# smaller). `z3d playtest <file> --exported` proves an export works.
+# [export]
+# reflection = "used"   # "all": every type, as development builds (about 10 MB more)
+# keep_types = []       # types code finds by name in ways z3d can't see
+
+# Navigation: a navmesh baked from the level's static colliders, and agents (NavAgent) that
+# find their way on it. With this table, z3d builds navigation into the game. `z3d nav` shows
+# the mesh and the agents; `z3d nav draw` draws them over the game.
+# [navigation]
+# [navigation.agents.default]
+# radius = 0.4    # its size: the mesh keeps this far from walls
+# height = 1.8
+# climb = 0.3     # the highest step it walks up
+# slope = 45      # the steepest slope, in degrees
+# [navigation.areas]
+# water = 4.0     # areas cost more to cross (NavArea { area: "water" })

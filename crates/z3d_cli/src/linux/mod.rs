@@ -70,6 +70,7 @@ pub fn export(arch: Option<ArchChoice>, flags: OptimisationFlags, json: bool) ->
             env: tools.cargo_env(arch)?,
             shared_library: false,
             final_args: Vec::new(),
+            trim_reflection: true,
         };
         let outcome = run::build(&project, &engine, &profile, json)?;
         run::report_build(&outcome, json);

@@ -40,6 +40,7 @@ pub fn build_library(
         env: tools.cargo_env(),
         shared_library: true,
         final_args: Vec::new(),
+        trim_reflection: true,
     };
     let outcome = run::build(project, engine, &profile, json)?;
     run::report_build(&outcome, json);
@@ -115,6 +116,7 @@ pub fn package(
     write("settings.gradle", settings_gradle())?;
     write("gradle.properties", "android.useAndroidX=true\norg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n".into())?;
     write("build.gradle", build_gradle(&package, info, &assets, &tools.pins))?;
+    write("proguard-rules.pro", proguard_rules(&package))?;
     write("src/main/AndroidManifest.xml", manifest(info, &lib_name, icon.is_file()))?;
     write(&format!("src/main/java/{}/MainActivity.java", package.replace('.', "/")), main_activity(&package, &lib_name))?;
 
@@ -216,6 +218,17 @@ fn gradle_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").replace('\'', "\\'")
 }
 
+/// What shrinking keeps besides what Java code uses: the activity's methods the engine calls
+/// from native code (z3dGamepadState and the like), and GameActivity, which the native side
+/// drives.
+fn proguard_rules(package: &str) -> String {
+    format!(
+        "# Written by z3d for each build; edits are lost.\n\
+         -keep class {package}.MainActivity {{ *; }}\n\
+         -keep class com.google.androidgamesdk.** {{ *; }}\n"
+    )
+}
+
 fn build_gradle(package: &str, info: &AppInfo, assets: &Path, pins: &AndroidPins) -> String {
     format!(
         r#"// Written by z3d for each build; edits are lost.
@@ -240,6 +253,11 @@ android {{
         release {{
             // Signed with the local test key until signing for Google Play is set up.
             signingConfig = signingConfigs.debug
+            // Shrinks the app's Java side (GameActivity and the AndroidX libraries it uses) to
+            // what's used: a few MB less. The game's own code is native, so it's unaffected.
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }}
     }}
 
@@ -316,9 +334,17 @@ fn main_activity(package: &str, lib_name: &str) -> String {
 package {package};
 
 import android.graphics.Insets;
+import android.hardware.input.InputManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CombinedVibration;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.DisplayCutout;
+import android.view.InputDevice;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -326,10 +352,15 @@ import android.view.WindowManager;
 
 import com.google.androidgamesdk.GameActivity;
 
-public class MainActivity extends GameActivity {{
+public class MainActivity extends GameActivity implements InputManager.InputDeviceListener {{
     static {{
         System.loadLibrary("{lib_name}");
     }}
+
+    // Game controllers: each one's state, read by the engine every frame (z3dGamepadState).
+    // Per controller: buttons (bits in z3d's standard order), left X, left Y, right X, right Y
+    // (up positive), left and right triggers, D-pad hat X and Y.
+    private final java.util.LinkedHashMap<Integer, float[]> z3dPads = new java.util.LinkedHashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
@@ -340,6 +371,162 @@ public class MainActivity extends GameActivity {{
         getWindow().setAttributes(attributes);
         super.onCreate(savedInstanceState);
         hideSystemBars();
+        InputManager inputs = (InputManager) getSystemService(INPUT_SERVICE);
+        inputs.registerInputDeviceListener(this, null);
+        for (int id : InputDevice.getDeviceIds()) {{
+            onInputDeviceAdded(id);
+        }}
+    }}
+
+    private static boolean isGamepad(InputDevice device) {{
+        if (device == null || device.isVirtual()) {{
+            return false;
+        }}
+        int sources = device.getSources();
+        return (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+    }}
+
+    @Override
+    public void onInputDeviceAdded(int id) {{
+        if (isGamepad(InputDevice.getDevice(id))) {{
+            synchronized (z3dPads) {{
+                z3dPads.putIfAbsent(id, new float[9]);
+            }}
+        }}
+    }}
+
+    @Override
+    public void onInputDeviceRemoved(int id) {{
+        synchronized (z3dPads) {{
+            z3dPads.remove(id);
+        }}
+    }}
+
+    @Override
+    public void onInputDeviceChanged(int id) {{
+        if (isGamepad(InputDevice.getDevice(id))) {{
+            onInputDeviceAdded(id);
+        }} else {{
+            onInputDeviceRemoved(id);
+        }}
+    }}
+
+    /** A controller key's bit in z3d's standard button order, or -1. Android names buttons by position (A is the bottom one). */
+    private static int buttonBit(int key) {{
+        switch (key) {{
+            case KeyEvent.KEYCODE_BUTTON_A: return 0;
+            case KeyEvent.KEYCODE_BUTTON_B: return 1;
+            case KeyEvent.KEYCODE_BUTTON_X: return 2;
+            case KeyEvent.KEYCODE_BUTTON_Y: return 3;
+            case KeyEvent.KEYCODE_BUTTON_SELECT: case KeyEvent.KEYCODE_BACK: return 4;
+            case KeyEvent.KEYCODE_BUTTON_MODE: return 5;
+            case KeyEvent.KEYCODE_BUTTON_START: case KeyEvent.KEYCODE_MENU: return 6;
+            case KeyEvent.KEYCODE_BUTTON_THUMBL: return 7;
+            case KeyEvent.KEYCODE_BUTTON_THUMBR: return 8;
+            case KeyEvent.KEYCODE_BUTTON_L1: return 9;
+            case KeyEvent.KEYCODE_BUTTON_R1: return 10;
+            case KeyEvent.KEYCODE_DPAD_UP: return 11;
+            case KeyEvent.KEYCODE_DPAD_DOWN: return 12;
+            case KeyEvent.KEYCODE_DPAD_LEFT: return 13;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: return 14;
+            case KeyEvent.KEYCODE_MEDIA_RECORD: return 15;
+            // Digital triggers (controllers without analog ones): bits past the standard buttons.
+            case KeyEvent.KEYCODE_BUTTON_L2: return 21;
+            case KeyEvent.KEYCODE_BUTTON_R2: return 22;
+            default: return -1;
+        }}
+    }}
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {{
+        int bit = buttonBit(event.getKeyCode());
+        if (bit >= 0) {{
+            synchronized (z3dPads) {{
+                float[] pad = z3dPads.get(event.getDeviceId());
+                if (pad != null) {{
+                    int buttons = (int) pad[0];
+                    if (event.getAction() == KeyEvent.ACTION_DOWN) {{
+                        buttons |= 1 << bit;
+                    }} else if (event.getAction() == KeyEvent.ACTION_UP) {{
+                        buttons &= ~(1 << bit);
+                    }}
+                    pad[0] = buttons;
+                    return true;
+                }}
+            }}
+        }}
+        return super.dispatchKeyEvent(event);
+    }}
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {{
+        if ((event.getSource() & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK && event.getAction() == MotionEvent.ACTION_MOVE) {{
+            synchronized (z3dPads) {{
+                float[] pad = z3dPads.get(event.getDeviceId());
+                if (pad != null) {{
+                    pad[1] = event.getAxisValue(MotionEvent.AXIS_X);
+                    pad[2] = -event.getAxisValue(MotionEvent.AXIS_Y);
+                    pad[3] = event.getAxisValue(MotionEvent.AXIS_Z);
+                    pad[4] = -event.getAxisValue(MotionEvent.AXIS_RZ);
+                    pad[5] = Math.max(event.getAxisValue(MotionEvent.AXIS_LTRIGGER), event.getAxisValue(MotionEvent.AXIS_BRAKE));
+                    pad[6] = Math.max(event.getAxisValue(MotionEvent.AXIS_RTRIGGER), event.getAxisValue(MotionEvent.AXIS_GAS));
+                    pad[7] = event.getAxisValue(MotionEvent.AXIS_HAT_X);
+                    pad[8] = event.getAxisValue(MotionEvent.AXIS_HAT_Y);
+                    return true;
+                }}
+            }}
+        }}
+        return super.dispatchGenericMotionEvent(event);
+    }}
+
+    /** Called by the engine each frame: every controller's id followed by its 9 values. */
+    public float[] z3dGamepadState() {{
+        synchronized (z3dPads) {{
+            float[] out = new float[z3dPads.size() * 10];
+            int i = 0;
+            for (java.util.Map.Entry<Integer, float[]> pad : z3dPads.entrySet()) {{
+                out[i] = pad.getKey();
+                System.arraycopy(pad.getValue(), 0, out, i + 1, 9);
+                i += 10;
+            }}
+            return out;
+        }}
+    }}
+
+    /** Called by the engine for a new controller: "vendor:product:name". */
+    public String z3dGamepadInfo(int id) {{
+        InputDevice device = InputDevice.getDevice(id);
+        if (device == null) {{
+            return "0:0:Controller";
+        }}
+        return device.getVendorId() + ":" + device.getProductId() + ":" + device.getName();
+    }}
+
+    /** Called by the engine: rumble a controller (strength 0 to 1) for some milliseconds, or stop it. */
+    @SuppressWarnings("deprecation")
+    public void z3dRumble(int id, float strength, int milliseconds) {{
+        InputDevice device = InputDevice.getDevice(id);
+        if (device == null) {{
+            return;
+        }}
+        int amplitude = Math.max(1, Math.min(255, (int) (strength * 255)));
+        boolean stop = strength <= 0 || milliseconds <= 0;
+        if (Build.VERSION.SDK_INT >= 31) {{
+            VibratorManager vibrators = device.getVibratorManager();
+            if (stop) {{
+                vibrators.cancel();
+            }} else if (vibrators.getVibratorIds().length > 0) {{
+                vibrators.vibrate(CombinedVibration.createParallel(VibrationEffect.createOneShot(milliseconds, amplitude)));
+            }}
+        }} else {{
+            Vibrator vibrator = device.getVibrator();
+            if (stop) {{
+                vibrator.cancel();
+            }} else if (vibrator.hasVibrator()) {{
+                vibrator.vibrate(VibrationEffect.createOneShot(milliseconds, amplitude));
+            }}
+        }}
     }}
 
     @Override

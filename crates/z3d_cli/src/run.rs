@@ -28,6 +28,8 @@ pub struct RunOptions {
     /// For iOS: the Simulator device to use, by name or UDID. For Android: `phone`,
     /// `emulator`, or a device's serial number.
     pub device: Option<String>,
+    /// Run without a window (this computer only).
+    pub headless: bool,
     /// Passed to the game after `--`.
     pub game_args: Vec<String>,
 }
@@ -47,6 +49,8 @@ pub struct Diagnostic {
     pub notes: Vec<String>,
     /// True when it's in the game's own code rather than in the engine or a library.
     pub in_game: bool,
+    /// The compiler's own full text of it, with the code it's about.
+    pub rendered: Option<String>,
 }
 
 /// What the build produced.
@@ -78,7 +82,14 @@ pub struct BuildProfile {
     /// Compiler arguments for the game's program only, not the engine or libraries (so
     /// they share compiled code with other builds), such as Windows linker settings.
     pub final_args: Vec<String>,
+    /// Keep only the Bevy types the game uses registered for reflection, as exports do
+    /// (`reflection.rs`; z3d.toml's `[export] reflection` can say "all").
+    pub trim_reflection: bool,
 }
+
+/// Set (by `z3d playtest --exported`) to build the game the way exports are: only the Bevy
+/// types it uses registered for reflection.
+pub const TRIM_REFLECTION_VAR: &str = "Z3D_TRIM_REFLECTION";
 
 /// Finds the game in or above the current folder and the engine, checks the Bevy fork,
 /// and makes sure the game is linked to the engine. Shared by `run` and `build`.
@@ -114,7 +125,18 @@ pub fn run(options: &RunOptions) -> Result<u8> {
         return Err("--device only applies to --target ios and --target android.".into());
     }
     let (project, engine) = prepare(options.json)?;
-    let profile = BuildProfile { release: options.release, target: None, extra_args: Vec::new(), env: Vec::new(), shared_library: false, final_args: Vec::new() };
+    // Development features: changed scene files and other assets reload while the game
+    // runs, and z3d's other commands can look into it (the engine's `dev` feature).
+    let live_reload = vec!["--features".to_string(), "z3d_engine/dev".to_string()];
+    let profile = BuildProfile {
+        release: options.release,
+        target: None,
+        extra_args: live_reload,
+        env: Vec::new(),
+        shared_library: false,
+        final_args: Vec::new(),
+        trim_reflection: env::var_os(TRIM_REFLECTION_VAR).is_some(),
+    };
     let outcome = build(&project, &engine, &profile, options.json)?;
     report_build(&outcome, options.json);
     if !outcome.success {
@@ -147,8 +169,31 @@ pub fn ensure_rust_targets(engine: &Engine, triples: &[&str], json: bool) -> Res
 
 /// Builds the game with Cargo, collecting compiler errors and the program it produced.
 pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: bool) -> Result<BuildOutcome> {
+    // The game compiles z3d.toml in; a mistake there is clearer before the build.
+    let settings = crate::settings::Settings::read(project)?;
+    // Only the physics engine z3d.toml picks is built in (with its source, for engines built
+    // from C++).
+    crate::physics::sync_cargo_features(project, &settings, json)?;
+    let physics_source = match &settings.physics {
+        Some(physics) => crate::physics::ensure_source(engine, physics, json)?,
+        None => None,
+    };
     let manifest = project.dir.join("Cargo.toml");
     let mut command = cargo_command(engine, json)?;
+    if let Some((var, dir)) = physics_source {
+        command.env(var, dir);
+    }
+    // Game controllers: SDL's controller code, built with the game (Android's come through
+    // its activity instead).
+    if !profile.target.as_deref().is_some_and(|t| t.contains("android")) {
+        let (var, dir) = crate::input::ensure_sdl(engine, json)?;
+        command.env(var, dir);
+    }
+    // Navigation: Recast, built with games that have [navigation].
+    if settings.navigation.is_some() {
+        let (var, dir) = crate::input::ensure_recast(engine, json)?;
+        command.env(var, dir);
+    }
     if let Some(target) = &profile.target {
         ensure_rust_targets(engine, &[target], json)?;
     }
@@ -176,6 +221,13 @@ pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: b
         command.arg("--").args(&profile.final_args);
     }
     command.envs(profile.env.iter().map(|(key, value)| (key, value)));
+    if profile.trim_reflection {
+        let flags = crate::reflection::rustflags(project, &settings);
+        if !flags.is_empty() {
+            let (var, value) = with_rustflags(&profile.env, profile.target.as_deref(), &flags);
+            command.env(var, value);
+        }
+    }
     // Compiled libraries go in the build folder every game shares (see build_folder.rs).
     let shared_dir = crate::build_folder::shared_build_dir(project, json);
     if let Some(dir) = &shared_dir {
@@ -187,9 +239,15 @@ pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: b
 
     // Cargo's progress and its own errors arrive on stderr; read them on a second thread
     // so neither pipe can fill up and stall the build.
-    let show_progress = !json && io::stderr().is_terminal();
+    let progress = if json {
+        Progress::Events
+    } else if io::stderr().is_terminal() {
+        Progress::Line
+    } else {
+        Progress::Every10Seconds
+    };
     let stderr = cargo.stderr.take().expect("stderr is piped");
-    let stderr_reader = thread::spawn(move || read_cargo_stderr(stderr, show_progress));
+    let stderr_reader = thread::spawn(move || read_cargo_stderr(stderr, progress));
 
     let game_manifest = manifest.canonicalize().unwrap_or(manifest);
     let mut outcome = BuildOutcome::default();
@@ -213,23 +271,49 @@ pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: b
     Ok(outcome)
 }
 
-/// Reads Cargo's stderr, showing one updating progress line on a terminal, and keeps
-/// every line that isn't routine progress.
-fn read_cargo_stderr(stderr: impl io::Read, show_progress: bool) -> Vec<String> {
+/// How a build shows that it's going.
+#[derive(Clone, Copy, PartialEq)]
+enum Progress {
+    /// One updating line, on a terminal.
+    Line,
+    /// A plain line every 10 seconds, when the output goes to a file or another program, so a
+    /// long build doesn't look like one that's stuck.
+    Every10Seconds,
+    /// A `build_progress` event every 10 seconds (`--json`).
+    Events,
+}
+
+/// Reads Cargo's stderr, showing progress as `progress` says, and keeps every line that
+/// isn't routine progress.
+fn read_cargo_stderr(stderr: impl io::Read, progress: Progress) -> Vec<String> {
+    let show_progress = progress == Progress::Line;
     let mut kept = Vec::new();
     let mut err = io::stderr();
+    let mut compiled = 0u32;
+    let mut last_report = std::time::Instant::now();
     for line in BufReader::new(stderr).lines() {
         let Ok(line) = line else { break };
         let trimmed = line.trim_start();
-        let progress = ["Compiling", "Checking", "Building", "Fresh", "Downloading", "Downloaded",
+        let routine = ["Compiling", "Checking", "Building", "Fresh", "Downloading", "Downloaded",
             "Updating", "Locking", "Adding", "Blocking", "Finished", "Running"]
             .iter()
             .any(|word| trimmed.starts_with(word));
-        if progress {
+        if routine {
+            if trimmed.starts_with("Compiling") {
+                compiled += 1;
+            }
             if show_progress && trimmed.starts_with("Compiling") {
                 let what: String = trimmed.chars().take(70).collect();
                 let _ = write!(err, "\r\x1b[2K  {what}");
                 let _ = err.flush();
+            } else if !show_progress && trimmed.starts_with("Compiling") && last_report.elapsed() >= std::time::Duration::from_secs(10) {
+                last_report = std::time::Instant::now();
+                let now: String = trimmed.split_whitespace().nth(1).unwrap_or("").chars().take(40).collect();
+                if progress == Progress::Events {
+                    emit(json!({ "event": "build_progress", "compiled": compiled, "now": now }));
+                } else {
+                    let _ = writeln!(err, "  still building: {compiled} libraries compiled so far (now {now})");
+                }
             }
         } else {
             kept.push(line);
@@ -297,7 +381,18 @@ pub fn parse_diagnostic(message: &Value, in_game: bool) -> Option<Diagnostic> {
         return None;
     }
     let primary = spans.iter().find(|span| span["is_primary"] == true);
-    let notes = message["children"]
+    // What the compiler says at each place: `expected `bool`, found `f32``. The primary
+    // place's first, then the others with where they are.
+    let mut labels: Vec<String> = Vec::new();
+    for span in primary.into_iter().chain(spans.iter().filter(|s| s["is_primary"] != true)) {
+        let Some(label) = span["label"].as_str().filter(|l| !l.is_empty()) else { continue };
+        if span["is_primary"] == true {
+            labels.push(format!("here: {label}"));
+        } else if let (Some(file), Some(line)) = (span["file_name"].as_str(), span["line_start"].as_u64()) {
+            labels.push(format!("{file}:{line}: {label}"));
+        }
+    }
+    let notes: Vec<String> = message["children"]
         .as_array()
         .map(|children| {
             children
@@ -316,6 +411,8 @@ pub fn parse_diagnostic(message: &Value, in_game: bool) -> Option<Diagnostic> {
                 .collect()
         })
         .unwrap_or_default();
+    labels.extend(notes);
+    let notes = labels;
     Some(Diagnostic {
         level: level.to_string(),
         message: text,
@@ -325,6 +422,7 @@ pub fn parse_diagnostic(message: &Value, in_game: bool) -> Option<Diagnostic> {
         column: primary.and_then(|s| s["column_start"].as_u64()),
         notes,
         in_game,
+        rendered: message["rendered"].as_str().map(str::to_string),
     })
 }
 
@@ -393,6 +491,7 @@ fn diagnostic_json(d: &Diagnostic) -> Value {
         "column": d.column,
         "notes": d.notes,
         "in_game": d.in_game,
+        "rendered": d.rendered,
     })
 }
 
@@ -412,9 +511,20 @@ fn launch(project: &Project, executable: &Path, options: &RunOptions) -> Result<
         .args(&options.game_args)
         .current_dir(&project.dir)
         // Bevy loads assets relative to this folder, so the game finds `assets/`.
-        .env("BEVY_ASSET_ROOT", &project.dir);
+        .env("BEVY_ASSET_ROOT", &project.dir)
+        // What players would keep (their own bindings, save games) stays in the project
+        // while it's being made (playtests run twice set their own, empty one).
+        .env("Z3D_DATA_DIR", std::env::var_os("Z3D_DATA_DIR").map_or_else(|| project.dir.join(".z3d").join("data"), std::path::PathBuf::from));
+    // The port the game answers z3d's other commands on.
+    let port = crate::agent::Session::free_port()?;
+    command.env(crate::agent::PORT_VAR, port.to_string());
+    if options.headless {
+        command.env(crate::agent::HEADLESS_VAR, "1");
+    }
     if options.json {
-        command.stdout(Stdio::from(io::stderr()));
+        // The game's own output goes to stderr, keeping stdout for z3d's events, which
+        // include the game's scene events (see `forward_game_output`).
+        command.stdout(Stdio::from(io::stderr())).stderr(Stdio::piped()).env(GAME_EVENTS_VAR, "1");
     }
 
     // Ctrl+C reaches the game directly from the terminal. z3d keeps running so it can
@@ -429,7 +539,19 @@ fn launch(project: &Project, executable: &Path, options: &RunOptions) -> Result<
         .spawn()
         .map_err(|e| format!("Couldn't start {}: {e}", executable.display()))?;
     if options.json {
-        emit(json!({ "event": "game_started", "pid": game.id() }));
+        emit(json!({ "event": "game_started", "pid": game.id(), "port": port, "headless": options.headless }));
+    }
+    let forwarder = game.stderr.take().map(|stderr| thread::spawn(move || forward_game_output(stderr)));
+    let session = crate::agent::Session {
+        pid: game.id(),
+        port,
+        headless: options.headless,
+        background: std::env::var_os(crate::agent::BACKGROUND_VAR).is_some(),
+        started: crate::agent::now(),
+        program: Some(executable.to_path_buf()),
+    };
+    if let Err(e) = session.save(&project.dir) {
+        eprintln!("{e}");
     }
 
     let mut first_interrupt: Option<Instant> = None;
@@ -446,8 +568,35 @@ fn launch(project: &Project, executable: &Path, options: &RunOptions) -> Result<
         }
         thread::sleep(Duration::from_millis(50));
     };
+    session.remove(&project.dir);
+    if let Some(forwarder) = forwarder {
+        let _ = forwarder.join();
+    }
 
     Ok(report_exit(status.code(), options.json))
+}
+
+/// Asks the game for its scene events (see `z3d_engine::scene::report`).
+const GAME_EVENTS_VAR: &str = "Z3D_EVENTS";
+/// What the game's event lines start with.
+const GAME_EVENT_MARKER: &str = "z3d:event:";
+
+/// Passes the game's stderr on, turning its event lines into z3d events: `scene_loaded`
+/// when a scene file loads (also after a change), `scene_error` with the file, line,
+/// column, message and help when one can't. File paths are made relative to the game's
+/// folder (`assets/scenes/main.bsn`), like compile errors.
+fn forward_game_output(stderr: impl io::Read) {
+    for line in BufReader::new(stderr).lines().map_while(std::result::Result::ok) {
+        if let Some(event) = line.strip_prefix(GAME_EVENT_MARKER).and_then(|json| serde_json::from_str::<Value>(json).ok()) {
+            let mut event = event;
+            if let Some(file) = event["file"].as_str() {
+                event["file"] = json!(format!("assets/{file}"));
+            }
+            emit(event);
+            continue;
+        }
+        eprintln!("{line}");
+    }
 }
 
 /// Reports how the game ended and returns the exit code z3d passes on: the game's own,
@@ -482,6 +631,7 @@ fn run_ios(options: &RunOptions) -> Result<u8> {
         env: ios::build_env(&ios::min_ios(&engine)?),
         shared_library: false,
         final_args: Vec::new(),
+        trim_reflection: env::var_os(TRIM_REFLECTION_VAR).is_some(),
     };
     let Some(program) = ios::build_program(&project, &engine, &profile, options.json)? else {
         return Ok(1);
@@ -588,4 +738,31 @@ mod tests {
         apply_message(&artifact("/games/demo/Cargo.toml", "bin", Some("/target/debug/demo")), game, "demo", &mut outcome);
         assert_eq!(outcome.executable, Some(PathBuf::from("/target/debug/demo")));
     }
+}
+
+/// The rustflags variable a build already uses (its profile's, or the environment's), with
+/// `flags` added: `CARGO_ENCODED_RUSTFLAGS` when set (Windows builds), else the target's own
+/// (`CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, as Android's), else `CARGO_ENCODED_RUSTFLAGS` with
+/// `RUSTFLAGS` in it. Cargo reads only one of them, so they're added to, not replaced.
+fn with_rustflags(profile_env: &[(String, String)], target: Option<&str>, flags: &[String]) -> (String, String) {
+    let current = |name: &str| profile_env.iter().rev().find(|(k, _)| k == name).map(|(_, v)| v.clone()).or_else(|| env::var(name).ok());
+    if let Some(encoded) = current("CARGO_ENCODED_RUSTFLAGS") {
+        let mut parts: Vec<String> = encoded.split('\u{1f}').filter(|p| !p.is_empty()).map(str::to_string).collect();
+        parts.extend(flags.iter().cloned());
+        return ("CARGO_ENCODED_RUSTFLAGS".into(), parts.join("\u{1f}"));
+    }
+    if let Some(target) = target {
+        let name = format!("CARGO_TARGET_{}_RUSTFLAGS", target.to_uppercase().replace(['-', '.'], "_"));
+        let mut value = current(&name).unwrap_or_default();
+        for flag in flags {
+            if !value.is_empty() {
+                value.push(' ');
+            }
+            value.push_str(flag);
+        }
+        return (name, value);
+    }
+    let mut parts: Vec<String> = current("RUSTFLAGS").map(|r| r.split_whitespace().map(str::to_string).collect()).unwrap_or_default();
+    parts.extend(flags.iter().cloned());
+    ("CARGO_ENCODED_RUSTFLAGS".into(), parts.join("\u{1f}"))
 }

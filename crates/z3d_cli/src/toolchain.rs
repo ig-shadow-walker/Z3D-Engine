@@ -22,6 +22,31 @@ pub struct Toolchain {
     pub windows: WindowsPins,
     pub linux: LinuxPins,
     pub cache: CachePins,
+    #[serde(default)]
+    pub physics: PhysicsPins,
+    #[serde(default)]
+    pub input: InputPins,
+    #[serde(default)]
+    pub navigation: NavigationPins,
+}
+
+/// Navigation built from source: Recast and Detour.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct NavigationPins {
+    pub recast: Option<Tool>,
+}
+
+/// Libraries for game input built from source: SDL's controller code.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct InputPins {
+    pub sdl: Option<Tool>,
+}
+
+/// Physics engines z3d builds from source, downloaded when a game picks one.
+#[derive(Deserialize, Debug, Clone, Default)]
+pub struct PhysicsPins {
+    pub jolt: Option<Tool>,
+    pub physx: Option<Tool>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

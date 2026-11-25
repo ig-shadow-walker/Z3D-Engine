@@ -44,10 +44,21 @@ fn creates_a_linked_project() {
     let game = dir.join("demo-game");
     let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"name = "demo-game""#), "{manifest}");
-    assert!(manifest.contains(r#"z3d_engine = "0.1.0""#), "{manifest}");
+    // The physics engine z3d.toml picks (Rapier unless told otherwise), and 3D drawing, are the
+    // engine's features.
+    assert!(manifest.contains(r#"z3d_engine = { version = "0.1.0", features = ["rapier3d", "3d"] }"#), "{manifest}");
     assert!(!manifest.contains("{{"), "unfilled placeholder: {manifest}");
 
     assert!(game.join("src/main.rs").is_file());
+    // The world is a scene file; the settings say to start with it.
+    let settings = fs::read_to_string(game.join("z3d.toml")).unwrap();
+    assert!(settings.contains(r#"start_scene = "scenes/main.bsn""#) && settings.contains(r#"display_name = "Demo Game""#), "{settings}");
+    assert!(!settings.contains("{{"), "unfilled placeholder: {settings}");
+    assert!(settings.contains("[physics]") && settings.contains(r#"engine = "rapier""#), "{settings}");
+    assert!(settings.contains("[render]") && settings.contains(r#"look = "realistic""#), "{settings}");
+    let scene = fs::read_to_string(game.join("assets/scenes/main.bsn")).unwrap();
+    assert!(scene.contains("#Cube") && scene.contains("Spin { speed: 0.8 }"), "{scene}");
+    assert!(scene.contains("PointLight") && !scene.contains("{{"), "{scene}");
     let gitignore = fs::read_to_string(game.join(".gitignore")).unwrap();
     assert!(gitignore.contains("/target") && gitignore.contains("/.cargo/config.toml"));
 
@@ -56,6 +67,85 @@ fn creates_a_linked_project() {
     assert!(config.contains("z3d_engine = { path ="), "{config}");
     assert!(config.contains("bevy_ecs = { path ="), "{config}");
 
+    // Instructions for coding agents, which `z3d skills` finds up to date.
+    let agents = fs::read_to_string(game.join("AGENTS.md")).unwrap();
+    assert!(agents.starts_with("# Demo Game") && agents.contains("<!-- z3d:start") && !agents.contains("{{"), "{agents}");
+    assert!(fs::read_to_string(game.join(".gemini/settings.json")).unwrap().contains("AGENTS.md"));
+    for folder in [".agents/skills", ".claude/skills"] {
+        let skill = fs::read_to_string(game.join(folder).join("z3d-physics/SKILL.md")).unwrap();
+        assert!(skill.starts_with("---\nname: z3d-physics\n") && skill.contains("z3d-hash: \""), "{skill}");
+    }
+    let skills = z3d(&["skills", "--json"], &game);
+    assert!(skills.status.success(), "{}", stderr(&skills));
+    let report: serde_json::Value = serde_json::from_slice(&skills.stdout).unwrap();
+    assert!(report["files"].as_array().unwrap().iter().all(|f| f["state"] == "current"), "{report}");
+    // An edited skill is kept by `update`, and replaced with --force.
+    let edited = game.join(".claude/skills/z3d-physics/SKILL.md");
+    fs::write(&edited, "---\nname: z3d-physics\ndescription: mine\n---\nMine.\n").unwrap();
+    let update: serde_json::Value = serde_json::from_slice(&z3d(&["skills", "update", "--json"], &game).stdout).unwrap();
+    assert_eq!(update["kept"], 1, "{update}");
+    assert!(fs::read_to_string(&edited).unwrap().contains("Mine."));
+    let update: serde_json::Value = serde_json::from_slice(&z3d(&["skills", "update", "--force", "--json"], &game).stdout).unwrap();
+    assert_eq!(update["changed"], 1, "{update}");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picks_the_physics_engine() {
+    let dir = scratch_dir("physics");
+    assert!(z3d(&["new", "avian-game", "--physics", "avian"], &dir).status.success());
+    let manifest = fs::read_to_string(dir.join("avian-game/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"features = ["avian3d", "3d"]"#), "{manifest}");
+    assert!(fs::read_to_string(dir.join("avian-game/z3d.toml")).unwrap().contains(r#"engine = "avian""#));
+
+    assert!(z3d(&["new", "jolt-game", "--physics", "jolt"], &dir).status.success());
+    let manifest = fs::read_to_string(dir.join("jolt-game/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"features = ["jolt", "3d"]"#), "{manifest}");
+
+    let physx = z3d(&["new", "physx-game", "--physics", "physx"], &dir);
+    assert!(physx.status.success());
+    assert!(String::from_utf8_lossy(&physx.stderr).contains("NVIDIA"), "picking PhysX says it's NVIDIA's");
+    let manifest = fs::read_to_string(dir.join("physx-game/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"features = ["physx", "3d"]"#), "{manifest}");
+
+    assert!(z3d(&["new", "still-game", "--physics", "none"], &dir).status.success());
+    let manifest = fs::read_to_string(dir.join("still-game/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"z3d_engine = { version = "0.1.0", features = ["3d"] }"#), "{manifest}");
+    assert!(!fs::read_to_string(dir.join("still-game/z3d.toml")).unwrap().contains("\n[physics]\n"), "no [physics] section");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn picks_the_look() {
+    let dir = scratch_dir("look");
+    assert!(z3d(&["new", "toon-game", "--look", "toon"], &dir).status.success());
+    assert!(fs::read_to_string(dir.join("toon-game/z3d.toml")).unwrap().contains(r#"look = "toon""#));
+    assert!(fs::read_to_string(dir.join("toon-game/Cargo.toml")).unwrap().contains(r#"features = ["rapier3d", "3d"]"#));
+
+    // Raytracing is built in only for the raytraced look, and its starter scene is lit by a
+    // sun (point lights don't light raytraced scenes).
+    assert!(z3d(&["new", "rt-game", "--look", "raytraced"], &dir).status.success());
+    let manifest = fs::read_to_string(dir.join("rt-game/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"features = ["rapier3d", "3d", "raytraced"]"#), "{manifest}");
+    let scene = fs::read_to_string(dir.join("rt-game/assets/scenes/main.bsn")).unwrap();
+    assert!(scene.contains("DirectionalLight") && !scene.contains("PointLight"), "{scene}");
+
+    // The 2D looks make 2D games: a 2D camera, 2D physics in pixels, spinning in the plane.
+    assert!(z3d(&["new", "flat-game", "--look", "hd2d"], &dir).status.success());
+    let settings = fs::read_to_string(dir.join("flat-game/z3d.toml")).unwrap();
+    assert!(settings.contains("dimensions = 2") && settings.contains("length_unit = 100.0"), "{settings}");
+    // Without 3D drawing, which makes 2D games smaller.
+    assert!(settings.contains("\n3d = false\n"), "{settings}");
+    assert!(fs::read_to_string(dir.join("flat-game/Cargo.toml")).unwrap().contains(r#"features = ["rapier2d"]"#));
+    let scene = fs::read_to_string(dir.join("flat-game/assets/scenes/main.bsn")).unwrap();
+    assert!(scene.contains("Camera2d") && scene.contains("Collider::Circle") && !scene.contains("{{"), "{scene}");
+    assert!(fs::read_to_string(dir.join("flat-game/src/lib.rs")).unwrap().contains("rotate_z"));
+    let jolt = z3d(&["new", "flat-jolt", "--look", "pixel", "--physics", "jolt"], &dir);
+    assert!(!jolt.status.success() && stderr(&jolt).contains("3D only"), "{}", stderr(&jolt));
+    assert!(!dir.join("flat-jolt").exists());
+
+    assert!(!z3d(&["new", "odd-game", "--look", "watercolour"], &dir).status.success(), "an unknown look is refused");
     let _ = fs::remove_dir_all(&dir);
 }
 

@@ -85,6 +85,36 @@ impl BuildCache {
         format!("Shared build cache (sccache {})", self.sccache.version)
     }
 
+    /// Starts z3d's sccache server before a build, if it isn't running. Otherwise the many
+    /// compilers Cargo starts at once race to start it, and the ones that lose fail ("Server
+    /// startup failed: File exists"). A server left behind by a stopped one (its socket file
+    /// still there, nothing answering) is cleared first.
+    fn start_server(&self, env: &[(String, String)]) {
+        let Some(program) = self.program().filter(|p| p.is_file()) else { return };
+        let answers = |args: &[&str]| {
+            Command::new(&program)
+                .args(args)
+                .envs(env.iter().cloned())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+        if answers(&["--show-stats"]) {
+            return;
+        }
+        if let Some((_, socket)) = env.iter().find(|(k, _)| k == "SCCACHE_SERVER_UDS") {
+            let _ = fs::remove_file(socket);
+        }
+        let _ = answers(&["--start-server"]);
+        // Until it answers: Cargo's first compiles otherwise each try to start their own
+        // server, and all but one fail (slow starts happen after the cache was emptied).
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(15) && !answers(&["--show-stats"]) {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+
     /// Stops z3d's sccache server, if it's running (before its files are removed).
     pub fn stop_server(&self) {
         let (Some(program), Some(env)) = (self.program().filter(|p| p.is_file()), self.cargo_env()) else { return };
@@ -235,7 +265,9 @@ pub fn cargo_env(engine: &Engine, json: bool) -> Vec<(String, String)> {
     }
     let result = BuildCache::locate(engine).and_then(|cache| {
         cache.install(json)?;
-        cache.cargo_env().ok_or_else(|| "there's no sccache download for this kind of computer".to_string())
+        let env = cache.cargo_env().ok_or_else(|| "there's no sccache download for this kind of computer".to_string())?;
+        cache.start_server(&env);
+        Ok(env)
     });
     match result {
         Ok(env) => env,

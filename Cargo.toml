@@ -11,7 +11,9 @@ rust-version = "1.97.1"
 publish = false
 
 [workspace.dependencies]
-bevy = "0.20.1"
+# Bevy without its default features: each crate names the parts it uses, so games don't also
+# build what z3d replaces (Bevy's audio, its gilrs controller support) or never uses.
+bevy = { version = "0.20.1", default-features = false }
 clap = { version = "4", features = ["derive"] }
 toml = "0.9"
 serde_json = "1"
@@ -44,6 +46,8 @@ opt-level = 3
 bevy = { path = "../ZettaBevy" }
 # Bevy's window library, with the fix iOS 27 needs (see ../ZettaBevy/patches/README.md).
 winit = { path = "../ZettaBevy/patches/winit" }
+# wgpu's Metal backend, with far fewer command buffers per frame (see the same README).
+wgpu-hal = { path = "../ZettaBevy/patches/wgpu-hal" }
 bevy-settings = { path = "../ZettaBevy/crates/bevy_settings" }
 bevy_a11y = { path = "../ZettaBevy/crates/bevy_a11y" }
 bevy_android = { path = "../ZettaBevy/crates/bevy_android" }

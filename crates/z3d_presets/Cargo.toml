@@ -1,0 +1,11 @@
+[package]
+name = "z3d_presets"
+description = "Z3D's render presets: the looks (pixel, hd2d, toon, realistic, raytraced), the budgets (mobile, handheld, desktop, high), and how a game's own settings go on top of them. Used by the engine to set up its cameras and by the z3d command to check z3d.toml and show the settings; it doesn't depend on Bevy."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }

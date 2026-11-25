@@ -110,3 +110,31 @@ windows-x86_64 = { url = "https://github.com/mozilla/sccache/releases/download/v
 windows-aarch64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-pc-windows-msvc.tar.gz", sha256 = "a680e8e6058b033cd6ff56d56b2219ca13f1c1a45f50fb3b04f4ed80851f5c2b" }
 linux-x86_64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz", sha256 = "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd" }
 linux-aarch64 = { url = "https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-aarch64-unknown-linux-musl.tar.gz", sha256 = "3e47fc4a71b1ddd1b4294a0de9d34498922fdf41e3cd0bda5df3954e3d6deb9d" }
+
+# Physics engines built from C++ source with the game, downloaded only when a game picks the
+# engine (z3d.toml's [physics]), into ~/.z3d/physics/<engine>/<version>. Keep Jolt's version
+# the same as JOLT_VERSION in crates/z3d_jolt_sys/build.rs.
+[physics.jolt]
+version = "5.7.0"
+[physics.jolt.downloads]
+any = { url = "https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.7.0.tar.gz", sha256 = "9a0a405f2375dc4bd9f72486c56e1cbc7794c6a62e42fc48fadea45dfc93dacc" }
+# SDL 3 (zlib licence), for game controllers on Windows, macOS, Linux and iOS: z3d builds only
+# its controller code, into ~/.z3d/input/sdl/<version>, before a game's first build. Keep the
+# version the same as SDL_VERSION in crates/z3d_sdl_sys/build.rs.
+[input.sdl]
+version = "3.4.20"
+[input.sdl.downloads]
+any = { url = "https://github.com/libsdl-org/SDL/releases/download/release-3.4.20/SDL3-3.4.20.tar.gz", sha256 = "f3bb06f55bed9557227a700af2ea62e49497ebdf58037732a731a5fb3ef8581f" }
+# Recast and Detour (zlib licence), for navigation: z3d builds them with games that have a
+# [navigation] table, into ~/.z3d/navigation/recast/<version>. Keep the version the same as
+# RECAST_VERSION in crates/z3d_recast_sys/build.rs.
+[navigation.recast]
+version = "1.6.0"
+[navigation.recast.downloads]
+any = { url = "https://github.com/recastnavigation/recastnavigation/archive/refs/tags/v1.6.0.tar.gz", sha256 = "d48ca0121962fa0639502c0f56c4e3ae72f98e55d88727225444f500775c0074" }
+# NVIDIA PhysX, from its GitHub release (Apache 2.0). Keep the version the same as
+# PHYSX_VERSION in crates/z3d_physx_sys/build.rs.
+[physics.physx]
+version = "5.9.1"
+[physics.physx.downloads]
+any = { url = "https://github.com/NVIDIA-Omniverse/PhysX/archive/refs/tags/110.3-omni-and-physx-5.9.1.tar.gz", sha256 = "7e58606bf7caeca900a43e2dd4b90337d258b0bddfd9af0a7365f79967905837" }

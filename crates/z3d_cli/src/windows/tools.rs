@@ -234,6 +234,51 @@ impl WindowsTools {
     }
 }
 
+impl WindowsTools {
+    /// Environment for C and C++ code (in libraries like ring, and the physics engines Jolt
+    /// and PhysX) built for Windows on a Mac or Linux PC: clang, Microsoft's headers, and
+    /// Zig's `lib` to make the library archives. Empty on a Windows PC.
+    pub fn c_env(&self, engine: &Engine, arch: &Arch, json: bool) -> Result<Vec<(String, String)>> {
+        if cfg!(windows) {
+            return Ok(Vec::new());
+        }
+        let linux_tools = crate::linux::tools::LinuxTools::locate(engine)?;
+        linux_tools.install(&[], json)?;
+        let zig = linux_tools.zig().ok_or("Zig isn't available on this computer.")?;
+        let lib_script = z3d_home()?.join("windows/bin/lib");
+        fs::create_dir_all(lib_script.parent().unwrap_or(std::path::Path::new(".")))
+            .map_err(|e| format!("Couldn't create {}: {e}", lib_script.display()))?;
+        let script = format!("#!/bin/sh\nexec '{}' lib \"$@\"\n", zig.display());
+        if fs::read_to_string(&lib_script).ok().as_deref() != Some(script.as_str()) {
+            fs::write(&lib_script, &script).map_err(|e| format!("Couldn't write {}: {e}", lib_script.display()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&lib_script, fs::Permissions::from_mode(0o755))
+                    .map_err(|e| format!("Couldn't make {} runnable: {e}", lib_script.display()))?;
+            }
+        }
+        let sdk = self.libraries();
+        let includes = ["crt/include", "sdk/include/ucrt", "sdk/include/um", "sdk/include/shared"]
+            .iter()
+            // After clang's own headers, so its intrinsics (SSE and the like) are used, not
+            // Microsoft's declarations of them.
+            .map(|dir| format!("-idirafter{}", sdk.join(dir).display()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let lower = arch.triple.replace('-', "_");
+        let lib = lib_script.to_string_lossy().into_owned();
+        Ok(vec![
+            (format!("CC_{lower}"), "clang".to_string()),
+            (format!("CXX_{lower}"), "clang++".to_string()),
+            (format!("CFLAGS_{lower}"), includes.clone()),
+            // The C++ runtime linked into the program (as the C runtime is, `crt-static`).
+            (format!("CXXFLAGS_{lower}"), format!("{includes} -D_MT")),
+            (format!("AR_{lower}"), lib),
+        ])
+    }
+}
+
 fn say(json: bool, message: &str) {
     if !json {
         eprintln!("{message}");

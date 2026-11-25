@@ -1,0 +1,13 @@
+[package]
+name = "z3d_sdl_sys"
+description = "Z3D's build of SDL 3's game-controller parts (no windows, audio or rendering) and Rust declarations for the gamepad calls z3d makes. SDL's source isn't kept here: z3d downloads it."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+links = "z3d_sdl"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }

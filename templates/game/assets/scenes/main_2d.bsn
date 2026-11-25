@@ -1,0 +1,29 @@
+// The game's first scene: a square turning above a floor, and a ball dropping onto it.
+// Edit it while the game runs (`z3d run`) and the change appears straight away.
+//
+// Each entity lists its components, as in Bevy's `bsn!` macro; `--` separates entities,
+// and `#Name` names them. Positions and sizes are in pixels; y goes up.
+#World
+Children [
+    #Floor
+    Sprite { color: Color::srgb(0.45, 0.47, 0.52), custom_size: Some(Vec2 { x: {{floor_w}}, y: {{floor_h}} }) }
+    // A collider without a RigidBody stays put.
+    Collider::Rectangle { half_size: Vec2 { x: {{floor_hw}}, y: {{floor_hh}} } }
+    Transform::from_xyz(0.0, {{floor_y}}, 0.0)
+    --
+    #Ball
+    Mesh2d(Circle { radius: {{ball_r}} })
+    MeshMaterial2d(Color::srgb(0.85, 0.35, 0.25))
+    RigidBody::Dynamic         // physics moves it: gravity, collisions
+    Collider::Circle { radius: {{ball_r}} }
+    Restitution(0.6)           // bounciness, 0 to 1
+    Transform::from_xyz({{ball_x}}, {{ball_y}}, 0.0)
+    --
+    #Square
+    Sprite { color: Color::srgb(0.80, 0.82, 0.86), custom_size: Some(Vec2 { x: {{square}}, y: {{square}} }) }
+    Transform::from_xyz(0.0, {{square_y}}, 0.0)
+    Spin { speed: 0.8 }        // radians per second; see src/lib.rs
+    --
+    #Camera
+    Camera2d
+]

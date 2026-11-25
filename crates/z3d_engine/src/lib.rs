@@ -11,6 +11,12 @@ use bevy::prelude::*;
 /// Bevy, re-exported so games use exactly the version the engine was built with.
 pub use bevy;
 
+/// Physics: bodies, colliders, collision events and questions, over the physics engine the
+/// game picks in z3d.toml (see [`physics`]'s documentation). That engine's own crate is
+/// re-exported in it too, such as `physics::avian3d`.
+pub use z3d_physics as physics;
+pub use z3d_presets as presets;
+
 /// Marks the function that starts the game: `#[z3d_engine::main] pub fn main()`. Phones
 /// load a game as a library rather than running it as a program, and this is how they
 /// find where it starts. On computers it changes nothing.
@@ -18,20 +24,51 @@ pub use bevy::prelude::bevy_main as main;
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(feature = "agent")]
+pub mod agent;
+pub mod animation;
 mod safe_area;
+pub mod scene;
+pub mod settings;
+mod random;
+pub mod audio;
+pub mod data;
+pub mod input;
+pub mod light2d;
+pub mod particles;
+#[cfg(feature = "navigation")]
+pub mod navigation;
+pub mod render;
+pub mod saves;
+pub mod text;
+mod tags;
 pub use safe_area::SafeArea;
+pub use settings::Settings;
+pub use tags::Tags;
+pub use random::{Random, RandomRange};
+pub use scene::SceneEntity;
 
 /// Everyday types for game code: Bevy's prelude plus the Z3D plugins.
 pub mod prelude {
-    pub use crate::{SafeArea, Z3dPlugins};
+    pub use crate::animation::{
+        Animator, AnimatorEvent, AnimatorStatus, LookAt, Reach, RootMotion, Tween, TweenDone, TweenEnd, TweenRepeat, TweenValue, Tweens,
+    };
+    pub use crate::light2d::{Glow2d, Light2d, Lighting2d, NoShadow2d, NormalMap2d, Occluder2d};
+    pub use crate::particles::{BurstParticles, ParticleStatus, Particles, RestartParticles};
+    pub use crate::audio::{Audio, AudioListener, AudioMixer, PauseSound, PlaySound, Sound, SoundState, SoundStatus, StopSound};
+    pub use crate::input::{Actions, GamepadDetails, Gestures, TouchButton, TouchStick, TouchStickKnob};
+    pub use crate::physics::prelude::*;
+    pub use crate::saves::{SaveAppExt, SaveCommands, SaveEvent, Saved, Saves};
+    pub use crate::{Random, SafeArea, SceneEntity, Tags, Z3dPlugins};
     pub use bevy::prelude::*;
 }
 
-/// Everything a Z3D game needs. Add it in place of Bevy's `DefaultPlugins`.
+/// Everything a Z3D game needs. Add it in place of Bevy's `DefaultPlugins`, with the game's
+/// settings: `Z3dPlugins::new(include_str!("../z3d.toml"))` (see [`Settings`]).
 ///
-/// For now this is Bevy's default set. The Z3D plugins (the agent layer, presets,
-/// physics backends and so on) are added here as they are built. Individual
-/// plugins can be configured with `.set(...)`, as with `DefaultPlugins`.
+/// This is Bevy's default set plus the Z3D plugins: scene files (`.bsn`, see [`scene`]),
+/// physics (see [`physics`]), and more as they're built.
+/// Individual plugins can be configured with `.set(...)`, as with `DefaultPlugins`.
 ///
 /// In an exported game, assets are loaded from where the export put them: inside a Mac
 /// app that's `Contents/Resources/assets`, inside an iPhone or iPad app it's `assets/`
@@ -39,16 +76,86 @@ pub mod prelude {
 ///
 /// On iPhone and iPad the game fills the screen. Every window gets a [`SafeArea`] saying
 /// which edges are covered by the notch, rounded corners or home indicator.
-pub struct Z3dPlugins;
+#[derive(Default)]
+pub struct Z3dPlugins {
+    pub settings: Settings,
+    /// The game's version (its Cargo.toml's), recorded in save games.
+    pub version: Option<String>,
+}
+
+impl Z3dPlugins {
+    /// The plugins, with the settings in `z3d.toml`'s text.
+    ///
+    /// # Panics
+    ///
+    /// When the settings aren't valid, saying what's wrong. `z3d` checks `z3d.toml` before
+    /// building, so this only happens when a game is built some other way.
+    pub fn new(z3d_toml: &str) -> Self {
+        match Settings::parse(z3d_toml) {
+            Ok(settings) => Z3dPlugins { settings, version: None },
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// The game's version, recorded in save games: `.version(env!("CARGO_PKG_VERSION"))`.
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = Some(version.into());
+        self
+    }
+}
 
 impl PluginGroup for Z3dPlugins {
     fn build(self) -> PluginGroupBuilder {
-        let mut plugins = DefaultPlugins.build().add(safe_area::SafeAreaPlugin);
-        // Bevy's gamepad library has no iOS or Android support, and says so as an error at
-        // startup. Game controllers on phones need each platform's own controller support.
-        #[cfg(any(target_os = "ios", target_os = "android"))]
+        let mut plugins = DefaultPlugins
+            .build()
+            .add(safe_area::SafeAreaPlugin)
+            .add(scene::SceneFilesPlugin)
+            .add(z3d_physics::PhysicsPlugin { settings: self.settings.physics.clone() })
+            .add(StartScene(self.settings.start_scene.clone()))
+            .add(SeedRandom(self.settings.seed))
+            // z3d reads game controllers itself (input/) and plays sounds itself (audio/):
+            // Bevy's own controller and audio plugins aren't built in.
+            .add(input::InputPlugin { config: self.settings.input().unwrap_or_default(), save_to: data::data_dir(&self.settings).map(|d| d.join("input.toml")) });
+        // The look and quality presets; pixel art samples its textures without smoothing.
+        let render = self.settings.render().unwrap_or_default();
+        if render.look == z3d_presets::Look::Pixel {
+            plugins = plugins.set(ImagePlugin::default_nearest());
+        }
+        #[cfg(feature = "agent")]
+        let adjust = !agent::headless();
+        #[cfg(not(feature = "agent"))]
+        let adjust = true;
+        plugins = plugins.add(render::RenderPresetsPlugin { config: render, adjust });
+        plugins = plugins.add(text::TextPlugin { settings: self.settings.text.clone() });
+        plugins = plugins.add(animation::AnimationPlugin);
+        plugins = plugins.add(particles::ParticlesPlugin);
+        plugins = plugins.add(light2d::Lighting2dPlugin);
+        #[cfg(feature = "navigation")]
+        if let Some(table) = &self.settings.navigation {
+            let physics_2d = self.settings.physics.as_ref().is_some_and(|p| p.dimensions == 2);
+            match navigation::NavConfig::from_table(table, physics_2d) {
+                Ok(config) => plugins = plugins.add(navigation::NavigationPlugin { config }),
+                Err(e) => error!("z3d.toml: {e}"),
+            }
+        }
+        plugins = plugins.add(saves::SavesPlugin {
+            settings: self.settings.saves.clone(),
+            dir: data::data_dir(&self.settings).map(|d| d.join("saves")),
+            game_version: self.version.clone().unwrap_or_else(|| "unknown".into()),
+            start_scene: self.settings.start_scene.clone(),
+        });
+        // Without a window (agents' headless runs) there's no one to hear: sounds play silently.
+        plugins = plugins.add(audio::AudioPlugin {
+            config: self.settings.audio().unwrap_or_default(),
+            save_to: data::data_dir(&self.settings).map(|d| d.join("audio.toml")),
+            silent: !adjust,
+        });
+        #[cfg(feature = "agent")]
         {
-            plugins = plugins.disable::<bevy::gilrs::GilrsPlugin>();
+            plugins = plugins.add(agent::AgentPlugin);
+            if agent::headless() {
+                return agent::make_headless(plugins);
+            }
         }
         #[cfg(target_os = "android")]
         {
@@ -71,7 +178,7 @@ impl PluginGroup for Z3dPlugins {
                 .add(ExitWhenRunByZ3d)
                 .set(bevy::log::LogPlugin { custom_layer: log_to_stderr, ..default() });
         }
-        if let Some(window) = platform_window() {
+        if let Some(window) = platform_window().or_else(|| desktop_window(&self.settings)) {
             plugins = plugins.set(WindowPlugin { primary_window: Some(window), ..default() });
         }
         match exported_assets_dir() {
@@ -159,6 +266,53 @@ fn platform_window() -> Option<Window> {
 #[cfg(not(target_os = "ios"))]
 fn platform_window() -> Option<Window> {
     None
+}
+
+/// The main window on computers, from the `[window]` settings (Bevy's default when there
+/// are none).
+fn desktop_window(settings: &Settings) -> Option<Window> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return None;
+    }
+    let title = settings.window_title();
+    let size = settings.window.width.zip(settings.window.height);
+    if title.is_none() && size.is_none() {
+        return None;
+    }
+    let mut window = Window::default();
+    if let Some(title) = title {
+        window.title = title.to_string();
+    }
+    if let Some((width, height)) = size {
+        window.resolution = bevy::window::WindowResolution::new(width, height);
+    }
+    Some(window)
+}
+
+/// The game's [`Random`]: seeded from `Z3D_SEED` (set by z3d's tools), else `seed` in the
+/// settings, else the clock.
+struct SeedRandom(Option<u64>);
+
+impl Plugin for SeedRandom {
+    fn build(&self, app: &mut App) {
+        let seed = std::env::var("Z3D_SEED").ok().and_then(|s| s.parse().ok()).or(self.0);
+        app.insert_resource(seed.map_or_else(Random::from_time, Random::new));
+    }
+}
+
+/// Spawns the `start_scene` from the settings when the game starts. Its root entity has a
+/// place and visibility (which the scene can change), as Bevy needs for its children to be
+/// placed and shown.
+struct StartScene(Option<String>);
+
+impl Plugin for StartScene {
+    fn build(&self, app: &mut App) {
+        if let Some(path) = self.0.clone() {
+            app.add_systems(Startup, move |mut commands: Commands, assets: Res<AssetServer>| {
+                commands.spawn((bevy::scene::ScenePatchInstance(assets.load(path.clone())), Transform::default(), Visibility::default()));
+            });
+        }
+    }
 }
 
 /// Where an exported game's assets are, when that differs from Bevy's default of

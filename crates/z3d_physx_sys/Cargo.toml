@@ -1,0 +1,13 @@
+[package]
+name = "z3d_physx_sys"
+description = "Z3D's bindings to NVIDIA PhysX: a small C interface (wrapper/z3d_physx.cpp, the same as z3d's Jolt interface) and Rust declarations for it. PhysX's own source isn't kept here: z3d downloads it when a game picks PhysX."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+links = "z3d_physx"
+
+[dependencies]
+
+[build-dependencies]
+cc = { version = "1.2", features = ["parallel"] }

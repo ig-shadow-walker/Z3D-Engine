@@ -9,8 +9,8 @@ use std::path::Path;
 use crate::Target;
 use crate::engine::{Engine, Project, Result, read_manifest};
 
-/// The app's identity, from the game's `Cargo.toml`. Games can set these under
-/// `[package.metadata.z3d]`: `display_name`, `bundle_id` and `orientation`.
+/// The app's identity: `display_name`, `bundle_id` and `orientation` from the game's
+/// `z3d.toml`, and its version from `Cargo.toml`.
 pub struct AppInfo {
     /// The name people see, such as "My Game".
     pub display_name: String,
@@ -26,8 +26,8 @@ pub struct AppInfo {
     pub orientation: Orientation,
 }
 
-/// Which ways a phone or tablet can be held while playing: `orientation` under
-/// `[package.metadata.z3d]`.
+/// Which ways a phone or tablet can be held while playing: `orientation` under `[mobile]`
+/// in `z3d.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Orientation {
     /// Sideways, either way round.
@@ -39,38 +39,39 @@ pub enum Orientation {
 }
 
 impl Orientation {
-    fn parse(value: &str) -> Result<Self> {
+    pub fn parse(value: &str) -> Result<Self> {
         match value {
             "landscape" => Ok(Orientation::Landscape),
             "portrait" => Ok(Orientation::Portrait),
             "any" => Ok(Orientation::Any),
             other => Err(format!(
-                "orientation `{other}` in Cargo.toml isn't valid. Use \"landscape\", \"portrait\" or \"any\"."
+                "orientation `{other}` in z3d.toml isn't valid. Use \"landscape\", \"portrait\" or \"any\"."
             )),
         }
     }
 }
 
 impl AppInfo {
+    /// The game's name, identifier and orientation from `z3d.toml`, and its version from
+    /// Cargo.toml.
     pub fn read(project: &Project) -> Result<Self> {
+        let settings = crate::settings::Settings::read(project)?;
         let manifest = read_manifest(&project.dir.join("Cargo.toml"))?;
-        let package = manifest.get("package");
-        let z3d = package.and_then(|p| p.get("metadata")).and_then(|m| m.get("z3d"));
-        let setting = |key: &str| z3d.and_then(|t| t.get(key)).and_then(|v| v.as_str()).map(str::to_string);
-
-        let display_name = setting("display_name").unwrap_or_else(|| title_case(&project.name));
-        let (bundle_id, placeholder_bundle_id) = match setting("bundle_id") {
-            Some(id) => (id, false),
+        let display_name = settings.app.display_name.clone().unwrap_or_else(|| title_case(&project.name));
+        let (bundle_id, placeholder_bundle_id) = match settings.app.bundle_id.clone() {
+            Some(id) if !id.starts_with("com.example.") => (id, false),
+            Some(id) => (id, true),
             None => (format!("com.example.{}", project.name.replace('_', "-")), true),
         };
         check_bundle_id(&bundle_id)?;
-        let version = package
+        let version = manifest
+            .get("package")
             .and_then(|p| p.get("version"))
             .and_then(|v| v.as_str())
             .unwrap_or("0.1.0")
             .to_string();
-        let orientation = match setting("orientation") {
-            Some(value) => Orientation::parse(&value)?,
+        let orientation = match settings.mobile.orientation.as_deref() {
+            Some(value) => Orientation::parse(value)?,
             None => Orientation::Any,
         };
         Ok(AppInfo {
@@ -99,7 +100,7 @@ pub fn title_case(name: &str) -> String {
         .join(" ")
 }
 
-fn check_bundle_id(id: &str) -> Result<()> {
+pub fn check_bundle_id(id: &str) -> Result<()> {
     let valid = !id.is_empty()
         && id.contains('.')
         && id.split('.').all(|part| !part.is_empty())
@@ -108,7 +109,7 @@ fn check_bundle_id(id: &str) -> Result<()> {
         Ok(())
     } else {
         Err(format!(
-            "bundle_id `{id}` in Cargo.toml isn't valid. Use letters, digits, `-` and dots, \
+            "bundle_id `{id}` in z3d.toml isn't valid. Use letters, digits, `-` and dots, \
              like `com.yourstudio.my-game`."
         ))
     }

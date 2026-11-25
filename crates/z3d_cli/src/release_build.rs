@@ -19,7 +19,6 @@ use std::process::{Command, Stdio};
 
 use serde_json::json;
 
-use crate::download::z3d_home;
 use crate::engine::{Engine, Result};
 use crate::linux::tools::{self as linux, LinuxTools};
 use crate::release::{REPOSITORY, engine_archive, program_archive};
@@ -170,39 +169,8 @@ fn platform_env(engine: &Engine, triple: &str, json: bool) -> Result<Vec<(String
     let tools = WindowsTools::locate(engine)?;
     tools.install(engine, &[arch], false, json)?;
     let mut env = tools.cargo_env(arch)?;
-    // C code (ring) for Windows: Apple's clang, Microsoft's headers, and Zig's `lib` to
-    // make the library archive.
-    let linux_tools = LinuxTools::locate(engine)?;
-    linux_tools.install(&[], json)?;
-    let zig = linux_tools.zig().ok_or("Zig isn't available on this Mac.")?;
-    let lib_script = z3d_home()?.join("windows/bin/lib");
-    fs::create_dir_all(lib_script.parent().unwrap_or(Path::new(".")))
-        .map_err(|e| format!("Couldn't create {}: {e}", lib_script.display()))?;
-    fs::write(&lib_script, format!("#!/bin/sh\nexec '{}' lib \"$@\"\n", zig.display()))
-        .map_err(|e| format!("Couldn't write {}: {e}", lib_script.display()))?;
-    make_executable(&lib_script)?;
-    let sdk = tools.root.join("sdk");
-    let includes = ["crt/include", "sdk/include/ucrt", "sdk/include/um", "sdk/include/shared"]
-        .iter()
-        .map(|dir| format!("-isystem{}", sdk.join(dir).display()))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let lower = triple.replace('-', "_");
-    env.push((format!("CC_{lower}"), "clang".to_string()));
-    env.push((format!("CFLAGS_{lower}"), includes));
-    env.push((format!("AR_{lower}"), lib_script.to_string_lossy().into_owned()));
+    env.extend(tools.c_env(engine, arch, json)?);
     Ok(env)
-}
-
-#[cfg(unix)]
-fn make_executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|e| format!("Couldn't make {} runnable: {e}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn make_executable(_: &Path) -> Result<()> {
-    Ok(())
 }
 
 /// Packs the program alone: `.zip` for Windows, `.tar.gz` (keeping it runnable) otherwise.

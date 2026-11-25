@@ -1,0 +1,57 @@
+# {{display_name}}
+
+<!-- z3d:start -->
+## Working on this game with z3d
+
+This is a game made with Z3D: the Bevy 0.20 engine plus z3d's plugins, written in Rust. The
+`z3d` command builds, runs, inspects, changes, tests and exports it.
+
+- `src/lib.rs`: the game's code. `src/main.rs` only starts it.
+- `assets/scenes/*.bsn`: scene files (the start scene is `scenes/main.bsn` unless z3d.toml's
+  `start_scene` says otherwise). `assets/` holds every other asset too.
+- `z3d.toml`: the game's settings (physics, render, input, audio, saves, text, navigation).
+- `playtests/*.toml`: playtests, which prove the game works.
+- `.z3d/`: z3d's own files (pictures, the running game's session). Not part of the game.
+
+Use `z3d`, not `cargo`: z3d builds with the engine's own Rust, keeps `Cargo.toml`'s features in
+step with `z3d.toml`, and links the engine (it writes `.cargo/config.toml`; don't edit it).
+
+### The loop
+
+1. Change a file: code, a scene, `z3d.toml`, an asset.
+2. `z3d check`: z3d.toml is valid, the code builds, every scene loads, and every asset the
+   scenes name exists. Fix what it reports before anything else.
+3. Prove it works, every time:
+   - `z3d shot`, then look at the picture it saved. Seeing is the only proof of how it looks.
+   - `z3d query "<query>" --show <Component.field>` and `z3d describe <address>` for values.
+   - A playtest (`z3d playtest playtests/<name>.toml`): steps, presses and checks on a paused
+     clock, so it gives the same result every time. Add one for each thing the game must do.
+
+z3d starts the game without a window in the background for commands that need it, reloads
+scene files live, and rebuilds and restarts it when the code or z3d.toml change. `z3d run`
+opens a window for a person to play; `z3d stop` stops the game.
+
+### Look things up; don't guess
+
+- `z3d docs` lists the engine's topics; `z3d docs <topic>` and `z3d docs <Item>` print its
+  documentation, from the engine this game builds with.
+- `z3d types <filter>` lists the component types the game knows, with their fields (Bevy's,
+  z3d's and the game's own): what scene files and queries can use.
+- `z3d help <command>` explains a command. Every command takes `--json` for output to parse.
+
+### Skills
+
+One skill per area, in `.agents/skills/` (and `.claude/skills/`). Read the matching skill
+before working in an area: {{skills}}.
+
+### Rules
+
+- Commands that install platform tools (`z3d setup android`, `z3d setup windows`) show a
+  license a person must accept. Ask the person to run them; never accept a license for them.
+- After upgrading z3d, `z3d skills update` brings these instructions and the skills up to date.
+<!-- z3d:end -->
+
+## This game
+
+Notes on this game for whoever works on it next: what it is, how it's organised, what's done
+and what's left. Keep them up to date.

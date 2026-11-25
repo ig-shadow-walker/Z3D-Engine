@@ -6,7 +6,7 @@ publish = false
 description = "Measures frame time and CPU work time for a fixed scene, to compare export settings."
 
 [dependencies]
-z3d_engine = "0.1.0"
+z3d_engine = { version = "0.1.0", features = ["3d"] }
 
 # A standalone game project, not part of the engine's workspace.
 [workspace]

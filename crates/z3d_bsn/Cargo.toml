@@ -1,0 +1,9 @@
+[package]
+name = "z3d_bsn"
+description = "Reads and edits BSN (Bevy Scene Notation) scene files. Used by the engine to load scenes and by the z3d command to check and edit them; it depends on nothing, so both stay light."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]

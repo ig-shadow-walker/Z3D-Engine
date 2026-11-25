@@ -32,6 +32,14 @@ const TEMPLATE: &[TemplateFile] = &[
         path: "src/main.rs",
         contents: include_str!("../../../templates/game/src/main.rs"),
     },
+    TemplateFile {
+        path: "z3d.toml",
+        contents: include_str!("../../../templates/game/z3d.toml.tmpl"),
+    },
+    TemplateFile {
+        path: "assets/scenes/main.bsn",
+        contents: include_str!("../../../templates/game/assets/scenes/main.bsn"),
+    },
 ];
 
 /// What `z3d new` created.
@@ -43,7 +51,7 @@ pub struct Created {
 
 /// Creates a game at `path` (a new folder) and links it to the engine.
 /// The game is named after the folder.
-pub fn create(path: &Path) -> Result<Created> {
+pub fn create(path: &Path, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look) -> Result<Created> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -64,7 +72,7 @@ pub fn create(path: &Path) -> Result<Created> {
     let dir = path
         .canonicalize()
         .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    if let Err(message) = write_template(&dir, &name, &engine.version) {
+    if let Err(message) = write_template(&dir, &name, &engine.version, physics, look) {
         // Only remove what this command created.
         let _ = fs::remove_dir_all(&dir);
         return Err(message);
@@ -75,13 +83,146 @@ pub fn create(path: &Path) -> Result<Created> {
     Ok(Created { project, engine, patched_crates })
 }
 
-fn write_template(dir: &Path, name: &str, engine_version: &str) -> Result<()> {
+/// The starter scene's light: a lamp, or for raytraced lighting (which point lights don't
+/// take part in) a sun.
+fn light(look: z3d_presets::Look) -> &'static str {
+    if look == z3d_presets::Look::Raytraced {
+        "DirectionalLight { illuminance: 8000.0 }\n    Transform::from_xyz(4.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y)"
+    } else {
+        "PointLight { intensity: 2000000.0, shadow_maps_enabled: true }\n    Transform::from_xyz(4.0, 8.0, 4.0)"
+    }
+}
+
+/// z3d.toml's [render] section for a new game.
+fn render_section(look: z3d_presets::Look) -> String {
+    let mut section = format!(
+        "[render]\n\
+         # How the game looks: \"pixel\", \"hd2d\", \"toon\", \"realistic\" or \"raytraced\". The look sets\n\
+         # every render setting; each platform's budget caps the quality (phones \"mobile\", computers\n\
+         # \"desktop\"), and the game lowers it while running when frames are slow. Set a setting\n\
+         # here to fix it, such as `render_scale = 0.75` or `shadows = {{ map_size = 4096 }}`; set one\n\
+         # for a level only in [render.mobile] and the like. `z3d render` lists every setting.\n\
+         look = \"{}\"\n\
+         # The frame rate: \"display\" (the screen's, 60 on phones: quality adapts to hold it), \"max\"\n\
+         # (as fast as the device can, quality as set), or a number (a cap; with vsync = false it\n\
+         # can be above the screen's). Pin the quality with level = \"high\" (or another level).\n\
+         # target_fps = \"display\"\n",
+        look.key()
+    );
+    if look.is_2d() {
+        section.push_str(
+            "# A 2D game: 3D drawing (lit 3D materials, 3D lights, glTF models) isn't built in, which\n\
+             # makes the game smaller. Set 3d = true to draw 3D things too.\n\
+             3d = false\n",
+        );
+    }
+    if look == z3d_presets::Look::Raytraced {
+        section.push_str(
+            "# Raytraced lighting comes from suns (DirectionalLight), glowing surfaces and environment\n\
+             # maps, at the desktop and high levels, on GPUs that can raytrace; elsewhere it's realistic.\n",
+        );
+    }
+    section
+}
+
+/// The 2D starter scene, for the 2D looks: sized in pixels for the look's screen (pixel art
+/// draws a small canvas scaled up).
+const MAIN_2D: &str = include_str!("../../../templates/game/assets/scenes/main_2d.bsn");
+
+/// Pixels in a metre in a new 2D game: what its physics' length unit is.
+fn pixels_per_metre(look: z3d_presets::Look) -> f32 {
+    if look == z3d_presets::Look::Pixel { 25.0 } else { 100.0 }
+}
+
+fn scene_2d(look: z3d_presets::Look) -> String {
+    let s = pixels_per_metre(look) / 100.0;
+    let n = |v: f32| format!("{:.1}", v * s);
+    MAIN_2D
+        .replace("{{floor_w}}", &n(600.0))
+        .replace("{{floor_h}}", &n(20.0))
+        .replace("{{floor_hw}}", &n(300.0))
+        .replace("{{floor_hh}}", &n(10.0))
+        .replace("{{floor_y}}", &n(-200.0))
+        .replace("{{ball_r}}", &n(25.0))
+        .replace("{{ball_x}}", &n(150.0))
+        .replace("{{ball_y}}", &n(200.0))
+        .replace("{{square}}", &n(100.0))
+        .replace("{{square_y}}", &n(-110.0))
+}
+
+/// A starter scene without physics (`--physics none`): no bodies or colliders, which would
+/// load and do nothing, and the ball resting on the floor instead of dropping onto it.
+fn without_physics(scene: &str, two_d: bool, look: z3d_presets::Look) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for line in scene.lines() {
+        let trimmed = line.trim();
+        // The 3D floor's collider child, comments and all.
+        if trimmed == "Children [" && !skipping && out.ends_with("MeshMaterial3d(Color::srgb(0.22, 0.23, 0.26))\n") {
+            skipping = true;
+            continue;
+        }
+        if skipping {
+            if trimmed == "]" {
+                skipping = false;
+            }
+            continue;
+        }
+        if ["RigidBody::", "Collider::", "Restitution("].iter().any(|p| trimmed.starts_with(p)) || trimmed.starts_with("// A collider without a RigidBody") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    let resting = if two_d {
+        let s = pixels_per_metre(look) / 100.0;
+        (format!("Transform::from_xyz({:.1}, {:.1}, 0.0)", 150.0 * s, 200.0 * s), format!("Transform::from_xyz({:.1}, {:.1}, 0.0)", 150.0 * s, -165.0 * s))
+    } else {
+        ("Transform::from_xyz(1.5, 3.0, 0.8)".to_string(), "Transform::from_xyz(1.5, 0.25, 0.8)".to_string())
+    };
+    out.replace(&resting.0, &resting.1).replace("and a ball dropping onto it", "and a ball beside it")
+}
+
+fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look) -> Result<()> {
+    let two_d = look.is_2d();
+    if two_d && let Some(engine @ (crate::physics::PhysicsEngine::Jolt | crate::physics::PhysicsEngine::Physx)) = physics {
+        return Err(format!(
+            "{} is 3D only, and the {} look makes a 2D game: use --physics rapier or avian, or a 3D look.",
+            engine.name(),
+            look.key()
+        ));
+    }
+    let scene_2d = scene_2d(look);
     for file in TEMPLATE {
-        let contents = file
-            .contents
+        let source = if two_d && file.path == "assets/scenes/main.bsn" { scene_2d.as_str() } else { file.contents };
+        let source = if physics.is_none() && file.path == "assets/scenes/main.bsn" { without_physics(source, two_d, look) } else { source.to_string() };
+        let source = if physics.is_none() { source.replace("and a ball dropping onto it", "and a ball beside it") } else { source };
+        let mut contents = source
+            .replace("{{summary}}", if two_d { "a square turning above a floor, and a ball dropping onto it" } else { "a lit cube turning on a floor, and a ball dropping onto it" })
+            .replace("{{spin_doc}}", if two_d { "around its centre" } else { "around its vertical axis" })
+            .replace("{{spin_axis}}", if two_d { "z" } else { "y" })
             .replace("{{name}}", name)
+            .replace("{{display_name}}", &crate::export::title_case(name))
             .replace("{{crate_name}}", &name.replace('-', "_"))
-            .replace("{{engine_version}}", engine_version);
+            .replace("{{engine_version}}", engine_version)
+            .replace("{{physics}}", &crate::physics::template_section(physics, two_d.then(|| pixels_per_metre(look))))
+            .replace("{{render}}", render_section(look).trim_end())
+            .replace("{{light}}", light(look));
+        if file.path == "Cargo.toml" {
+            // The physics engine's feature (and raytracing's), as z3d keeps them in step with
+            // z3d.toml.
+            let dimensions = if two_d { 2 } else { 3 };
+            let mut features: Vec<&str> = physics.map(|engine| crate::physics::PhysicsSettings { engine, dimensions, ..Default::default() }.feature()).into_iter().collect();
+            if !two_d {
+                features.push(crate::physics::THREE_D);
+            }
+            if look == z3d_presets::Look::Raytraced {
+                features.push(crate::physics::RAYTRACED);
+            }
+            if let Some(updated) = crate::physics::with_features(&contents, &features)? {
+                contents = updated;
+            }
+        }
         let target: PathBuf = dir.join(file.path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)
@@ -90,7 +231,8 @@ fn write_template(dir: &Path, name: &str, engine_version: &str) -> Result<()> {
         fs::write(&target, contents)
             .map_err(|e| format!("Couldn't write {}: {e}", target.display()))?;
     }
-    Ok(())
+    // Instructions for coding agents: AGENTS.md and the skills.
+    crate::skills::write_new(dir, &crate::export::title_case(name))
 }
 
 /// Names that can't be used for a game: Rust keywords, crates every game already depends
@@ -163,9 +305,26 @@ mod tests {
             let filled = file
                 .contents
                 .replace("{{name}}", "x")
+                .replace("{{display_name}}", "X")
                 .replace("{{crate_name}}", "x")
-                .replace("{{engine_version}}", "0.0.0");
+                .replace("{{engine_version}}", "0.0.0")
+                .replace("{{physics}}", "")
+                .replace("{{render}}", "")
+                .replace("{{light}}", "")
+                .replace("{{summary}}", "")
+                .replace("{{spin_doc}}", "")
+                .replace("{{spin_axis}}", "y");
             assert!(!filled.contains("{{"), "{} has an unknown placeholder", file.path);
+        }
+        for look in [z3d_presets::Look::Pixel, z3d_presets::Look::Hd2d] {
+            assert!(!super::scene_2d(look).contains("{{"), "the 2D scene has an unknown placeholder");
+        }
+        // Without physics: no physics components, and both scenes still parse.
+        for (scene, two_d) in [(super::TEMPLATE[5].contents.replace("{{light}}", "PointLight"), false), (super::scene_2d(z3d_presets::Look::Hd2d), true)] {
+            let bare = super::without_physics(&scene, two_d, z3d_presets::Look::Hd2d);
+            assert!(!bare.contains("Collider") && !bare.contains("RigidBody") && !bare.contains("Restitution"), "{bare}");
+            assert!(bare.contains("ball beside it") && bare.contains("#Ball"), "{bare}");
+            z3d_bsn::parse(&bare).unwrap();
         }
     }
 }
