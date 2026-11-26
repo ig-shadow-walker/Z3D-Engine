@@ -1,2 +1,3 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Text files are LF on every computer, Windows included: z3d builds the game template and the
+# skills into itself (include_str!), and reads and hashes them expecting LF.
+* text=auto eol=lf
