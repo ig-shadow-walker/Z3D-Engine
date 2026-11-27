@@ -1,0 +1,9 @@
+{
+  "name": "z3d-web-host",
+  "private": true,
+  "type": "module",
+  "description": "z3d's host for three.js games: runs them in Chromium for z3d's commands.",
+  "dependencies": {
+    "playwright": "1.65.1"
+  }
+}

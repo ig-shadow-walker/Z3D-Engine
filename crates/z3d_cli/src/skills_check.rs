@@ -228,7 +228,15 @@ fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
                 problems.push(format!("a toml block ({first}) isn't valid TOML: {e}"));
                 return;
             }
-            if first == "# z3d.toml" {
+            if first == "# z3d.toml" && text.contains("engine = \"threejs\"") {
+                // A three.js game's settings: z3d reads only these keys.
+                let table: toml::Table = text.parse().unwrap();
+                for key in table.keys() {
+                    if !["engine", "app", "window", "web"].contains(&key.as_str()) {
+                        problems.push(format!("a three.js game's z3d.toml has no `{key}` (it has engine, [app], [window] and [web])"));
+                    }
+                }
+            } else if first == "# z3d.toml" {
                 let dir = scratch("settings");
                 fs::write(dir.join("z3d.toml"), text).unwrap();
                 let table: toml::Table = text.parse().unwrap();
@@ -301,7 +309,9 @@ fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
 
 /// Checks a skill's text (SKILL.md's body or a reference file): its commands, `z3d docs`
 /// topics, type names and example blocks.
-fn check_body(body: &str, types: &HashSet<String>, topics: &[crate::docs::TopicDocs], z3d_items: &[&crate::docs::Item], problems: &mut Vec<String>) {
+/// For a z3d-threejs skill (`threejs`), names in backticks are three.js's, which its
+/// TypeScript samples check instead (see `threejs_samples_typecheck`).
+fn check_body(body: &str, types: &HashSet<String>, topics: &[crate::docs::TopicDocs], z3d_items: &[&crate::docs::Item], threejs: bool, problems: &mut Vec<String>) {
     let (spans, blocks) = markdown_parts(body);
     for span in &spans {
         let span = span.trim();
@@ -332,6 +342,9 @@ fn check_body(body: &str, types: &HashSet<String>, topics: &[crate::docs::TopicD
                     }
                 }
             }
+            continue;
+        }
+        if threejs {
             continue;
         }
         // File names (`Cargo.toml`, `Fox.glb`) aren't types.
@@ -418,15 +431,23 @@ fn skills_match_the_engine() {
             problems.push("the frontmatter can't have `metadata`: z3d adds it".into());
         }
 
-        check_body(body, &types, &topics, &z3d_items, &mut problems);
+        let threejs = skill.name.starts_with("z3d-threejs-");
+        check_body(body, &types, &topics, &z3d_items, threejs, &mut problems);
 
         // Its reference files: each one on disk is listed (and the other way round), the
         // SKILL.md says when to read it, and its text passes the same checks.
         let folder = root.join("templates/skills").join(skill.name).join("references");
         let on_disk: HashSet<String> = fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
-        let listed: HashSet<String> = skill.references.iter().map(|r| r.name.to_string()).collect();
+        let listed: HashSet<String> = skill.references.iter().map(|r| r.name.to_string()).chain(skill.files.iter().map(|f| f.name.to_string())).collect();
         if on_disk != listed {
             problems.push(format!("references/ has {on_disk:?} but skills::SKILLS lists {listed:?}"));
+        }
+        // Pictures and other files: the skill's text says what each is for.
+        for file in skill.files {
+            let mentioned = body.contains(&format!("references/{}", file.name)) || skill.references.iter().any(|r| r.source.contains(file.name));
+            if !mentioned {
+                problems.push(format!("nothing in the skill says what references/{} is for", file.name));
+            }
         }
         for reference in skill.references {
             if !body.contains(&format!("references/{}", reference.name)) {
@@ -436,22 +457,96 @@ fn skills_match_the_engine() {
                 problems.push(format!("references/{} can't have frontmatter", reference.name));
             }
             let mut found = Vec::new();
-            check_body(reference.source, &types, &topics, &z3d_items, &mut found);
+            check_body(reference.source, &types, &topics, &z3d_items, threejs, &mut found);
             problems.extend(found.into_iter().map(|p| format!("references/{}: {p}", reference.name)));
         }
         all_problems.extend(problems.into_iter().map(|p| format!("{}: {p}", skill.name)));
     }
 
     // AGENTS.md's commands too.
-    let agents = crate::skills::agents_file("Check");
-    let (spans, _) = markdown_parts(&agents);
-    for span in spans.iter().filter(|s| s.starts_with("z3d ")) {
-        if let Some(problem) = check_command(span) {
-            all_problems.push(format!("AGENTS.md: {problem}"));
+    for kind in [crate::skills::Kind::Z3d, crate::skills::Kind::Threejs] {
+        let agents = crate::skills::agents_file("Check", kind);
+        let (spans, _) = markdown_parts(&agents);
+        for span in spans.iter().filter(|s| s.starts_with("z3d ")) {
+            if let Some(problem) = check_command(span) {
+                all_problems.push(format!("AGENTS.md ({kind:?}): {problem}"));
+            }
         }
     }
 
     assert!(all_problems.is_empty(), "The skills don't match the engine:\n  {}", all_problems.join("\n  "));
+}
+
+/// Every TypeScript sample (```ts blocks) in the z3d-threejs skills compiles against the
+/// three.js the template pins, with z3d's runtime beside it, as a module in a game's
+/// src/game/. Needs Node.js (the test says so and passes without it, unless
+/// Z3D_REQUIRE_NODE is set); the template's packages are installed once into target/.
+#[test]
+fn threejs_samples_typecheck() {
+    use std::process::Command;
+    if Command::new("node").arg("--version").output().is_err() {
+        assert!(std::env::var_os("Z3D_REQUIRE_NODE").is_none(), "Node.js isn't installed");
+        eprintln!("skipped: the three.js samples need Node.js to be checked");
+        return;
+    }
+    let root = repo_root();
+    let dir = root.join("target").join("z3d-threejs-samples");
+    let template = root.join("templates").join("threejs");
+    let package = fs::read_to_string(template.join("package.json.tmpl")).unwrap().replace("{{name}}", "samples");
+    fs::create_dir_all(&dir).unwrap();
+    let package_path = dir.join("package.json");
+    if fs::read_to_string(&package_path).ok().as_deref() != Some(package.as_str()) || !dir.join("node_modules/three").is_dir() {
+        fs::write(&package_path, &package).unwrap();
+        let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
+        let status = Command::new(npm).args(["install", "--no-audit", "--no-fund"]).current_dir(&dir).status().expect("npm runs");
+        assert!(status.success(), "npm install failed in {}", dir.display());
+    }
+    // The template's settings, without the unused-name errors samples would trip.
+    let tsconfig = fs::read_to_string(template.join("tsconfig.json")).unwrap().replace("\"noUnusedLocals\": true", "\"noUnusedLocals\": false").replace("\"noUnusedParameters\": true", "\"noUnusedParameters\": false");
+    fs::write(dir.join("tsconfig.json"), tsconfig).unwrap();
+    let _ = fs::remove_dir_all(dir.join("src"));
+    fs::create_dir_all(dir.join("src/game")).unwrap();
+    fs::create_dir_all(dir.join("src/z3d")).unwrap();
+    for (file, source) in crate::threejs::RUNTIME {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, source).unwrap();
+    }
+    let mut samples: Vec<(String, String)> = Vec::new();
+    for skill in SKILLS.iter().filter(|s| s.name.starts_with("z3d-threejs-")) {
+        let mut texts = vec![("SKILL.md".to_string(), split_frontmatter(skill.source).map_or("", |(_, b)| b).to_string())];
+        texts.extend(skill.references.iter().map(|r| (format!("references/{}", r.name), r.source.to_string())));
+        for (file, text) in texts {
+            let (_, blocks) = markdown_parts(&text);
+            for (n, (language, code)) in blocks.iter().filter(|(l, _)| l == "ts" || l == "typescript").enumerate() {
+                let _ = language;
+                let name = format!("{}__{}__{}.ts", skill.name, file.replace(['/', '.'], "_"), n + 1);
+                fs::write(dir.join("src/game").join(&name), code).unwrap();
+                samples.push((name, format!("{} {file}, TypeScript sample {}", skill.name, n + 1)));
+            }
+        }
+    }
+    let npx = if cfg!(windows) { "npx.cmd" } else { "npx" };
+    let output = Command::new(npx).args(["--no-install", "tsc", "--noEmit", "--pretty", "false"]).current_dir(&dir).output().expect("tsc runs");
+    let text = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    let problems: Vec<String> = text
+        .lines()
+        .filter(|l| l.contains("error TS"))
+        .map(|line| {
+            let named = samples.iter().find(|(file, _)| line.contains(file.as_str()));
+            match named {
+                Some((file, what)) => format!("{what}: {}", line.replace(&format!("src/game/{file}"), "line")),
+                None => line.to_string(),
+            }
+        })
+        .collect();
+    assert!(problems.is_empty(), "The z3d-threejs skills' TypeScript doesn't compile ({} samples):\n  {}", samples.len(), problems.join("\n  "));
+    assert!(output.status.success(), "tsc failed: {text}");
+    // z3d's runtime compiles under the template's own (strict) settings, as in every game.
+    let strict = fs::read_to_string(template.join("tsconfig.json")).unwrap().replace("\"include\": [\"src\"]", "\"include\": [\"src/z3d\"]");
+    fs::write(dir.join("tsconfig.runtime.json"), strict).unwrap();
+    let output = Command::new(npx).args(["--no-install", "tsc", "--noEmit", "--pretty", "false", "-p", "tsconfig.runtime.json"]).current_dir(&dir).output().expect("tsc runs");
+    assert!(output.status.success(), "z3d's three.js runtime doesn't compile under the template's settings:\n{}", String::from_utf8_lossy(&output.stdout));
 }
 
 /// Just enough YAML for SKILL.md frontmatter: top-level `key: value` lines.

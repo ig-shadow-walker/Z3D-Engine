@@ -11,8 +11,11 @@ use kira::effect::filter::{FilterBuilder, FilterMode};
 use kira::effect::reverb::ReverbBuilder;
 use kira::listener::ListenerHandle;
 use kira::sound::static_sound::StaticSoundHandle;
+#[cfg(not(target_arch = "wasm32"))]
 use kira::sound::streaming::{StreamingSoundData, StreamingSoundHandle};
-use kira::sound::{FromFileError, PlaybackState};
+use kira::sound::PlaybackState;
+#[cfg(not(target_arch = "wasm32"))]
+use kira::sound::FromFileError;
 use kira::track::{SpatialTrackBuilder, SpatialTrackDistances, SpatialTrackHandle, TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Decibels, DefaultBackend, Mix, Tween};
 
@@ -27,6 +30,7 @@ struct SoundAsset {
 
 enum Voice {
     Static(StaticSoundHandle),
+    #[cfg(not(target_arch = "wasm32"))]
     Streaming(StreamingSoundHandle<FromFileError>),
     /// No device: z3d keeps the time itself.
     Silent,
@@ -143,6 +147,7 @@ fn load_sounds(mut commands: Commands, sounds: Query<(Entity, &Sound, Option<&So
 fn stop_voice(playing: &mut Playing, fade: f32) {
     match &mut playing.voice {
         Voice::Static(handle) => handle.stop(tween(fade)),
+        #[cfg(not(target_arch = "wasm32"))]
         Voice::Streaming(handle) => handle.stop(tween(fade)),
         Voice::Silent => {}
     }
@@ -249,10 +254,14 @@ fn play_sound(engine: &mut Engine, sound: &Sound, file: &SoundFile, transform: O
     }
     playing.voice = match &file.decoded {
         Some(decoded) => Voice::Static(play_on!(decoded.clone())?),
+        #[cfg(not(target_arch = "wasm32"))]
         None => {
             let data = StreamingSoundData::from_cursor(std::io::Cursor::new(file.bytes.clone())).map_err(|e| e.to_string())?;
             Voice::Streaming(play_on!(data)?)
         }
+        // In a web browser every file is decoded whole (see file.rs).
+        #[cfg(target_arch = "wasm32")]
+        None => return Err("the sound wasn't decoded".into()),
     };
     Ok(playing)
 }
@@ -291,6 +300,7 @@ fn update_sounds(
                     h.set_volume(decibels(sound.volume), tween(0.05));
                     h.set_playback_rate(sound.speed as f64, tween(0.05));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 Voice::Streaming(h) => {
                     h.set_volume(decibels(sound.volume), tween(0.05));
                     h.set_playback_rate(sound.speed as f64, tween(0.05));
@@ -303,7 +313,9 @@ fn update_sounds(
             match &mut playing.voice {
                 Voice::Static(h) if pause => h.pause(tween(0.05)),
                 Voice::Static(h) => h.resume(tween(0.05)),
+                #[cfg(not(target_arch = "wasm32"))]
                 Voice::Streaming(h) if pause => h.pause(tween(0.05)),
+                #[cfg(not(target_arch = "wasm32"))]
                 Voice::Streaming(h) => h.resume(tween(0.05)),
                 Voice::Silent => {}
             }
@@ -340,6 +352,7 @@ fn update_sounds(
         } else {
             match &playing.voice {
                 Voice::Static(h) => (h.state(), h.position()),
+                #[cfg(not(target_arch = "wasm32"))]
                 Voice::Streaming(h) => (h.state(), h.position()),
                 Voice::Silent => (PlaybackState::Stopped, 0.0),
             }

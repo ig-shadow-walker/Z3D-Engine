@@ -38,8 +38,17 @@ impl Random {
 
     /// A seed from the clock, for runs that needn't repeat.
     pub fn from_time() -> Self {
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        Random::new(nanos ^ u64::from(std::process::id()).rotate_left(32))
+        #[cfg(target_arch = "wasm32")]
+        {
+            // In a browser: its clock, and its random numbers (there's no process id).
+            let millis = js_sys::Date::now() as u64;
+            Random::new(millis ^ ((js_sys::Math::random() * u32::MAX as f64) as u64).rotate_left(32))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+            Random::new(nanos ^ u64::from(std::process::id()).rotate_left(32))
+        }
     }
 
     /// The seed this started from.

@@ -19,12 +19,19 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::Result;
 
-/// One skill: its name (its folder's), its SKILL.md and its reference files as written in
-/// the engine.
+/// One skill: its name (its folder's), its SKILL.md, its reference files and its other files
+/// (pictures) as written in the engine.
 pub struct Skill {
     pub name: &'static str,
     pub source: &'static str,
     pub references: &'static [Reference],
+    pub files: &'static [SkillFile],
+}
+
+/// A file a skill carries as it is, such as a reference picture: `references/<name>`.
+pub struct SkillFile {
+    pub name: &'static str,
+    pub bytes: &'static [u8],
 }
 
 /// A longer guide a skill points to: `references/<name>` in its folder.
@@ -34,7 +41,7 @@ pub struct Reference {
 }
 
 macro_rules! skills {
-    ($($name:literal $([$($reference:literal),* $(,)?])?),* $(,)?) => {
+    ($($name:literal $([$($reference:literal),* $(,)?])? $({$($file:literal),* $(,)?})?),* $(,)?) => {
         &[$(Skill {
             name: $name,
             source: include_str!(concat!("../../../templates/skills/", $name, "/SKILL.md")),
@@ -42,12 +49,17 @@ macro_rules! skills {
                 name: $reference,
                 source: include_str!(concat!("../../../templates/skills/", $name, "/references/", $reference)),
             }),*)?],
+            files: &[$($(SkillFile {
+                name: $file,
+                bytes: include_bytes!(concat!("../../../templates/skills/", $name, "/references/", $file)),
+            }),*)?],
         }),*]
     };
 }
 
 /// Every skill, in the order AGENTS.md lists them: the engine's areas, then the families of
-/// game-making craft (`z3d-aaa-*`: 3D games at a premium bar).
+/// game-making craft (`z3d-aaa-*`: 3D games at a premium bar), then three.js games' own
+/// (`z3d-threejs-*`, the only ones a three.js game gets).
 pub const SKILLS: &[Skill] = skills![
     "z3d-project",
     "z3d-scenes",
@@ -71,21 +83,66 @@ pub const SKILLS: &[Skill] = skills![
     "z3d-aaa-ui" ["ui-patterns.md"],
     "z3d-aaa-qa" ["evidence.md"],
     "z3d-aaa-debug",
+    "z3d-threejs-director" ["progress-notes.md", "license.md"],
+    "z3d-threejs-project",
+    "z3d-threejs-gameplay" ["game-feel.md", "genre-design.md", "physics.md"],
+    "z3d-threejs-render" ["art.md", "materials.md"] {"scorecard-1.jpg", "scorecard-2.jpg", "scorecard-3.jpg"},
+    "z3d-threejs-vfx" ["vfx-kit.md", "vfx-architecture.md", "vfx-recipes.md"],
+    "z3d-threejs-ui" ["ui-patterns.md"],
+    "z3d-threejs-audio",
+    "z3d-threejs-qa" ["evidence.md", "debug.md"],
 ];
 
-/// The files z3d writes for a skill, relative to its folder: SKILL.md, then its references.
-pub fn skill_files(skill: &Skill) -> Vec<(String, String)> {
-    let mut files = vec![("SKILL.md".to_string(), skill_file(skill))];
+/// The files z3d writes for a skill, relative to its folder: SKILL.md, then its references and
+/// other files.
+pub fn skill_files(skill: &Skill) -> Vec<(String, Vec<u8>)> {
+    let mut files = vec![("SKILL.md".to_string(), skill_file(skill).into_bytes())];
     for reference in skill.references {
-        files.push((format!("references/{}", reference.name), reference_file(reference)));
+        files.push((format!("references/{}", reference.name), reference_file(reference).into_bytes()));
+    }
+    for file in skill.files {
+        files.push((format!("references/{}", file.name), file.bytes.to_vec()));
     }
     files
+}
+
+/// The kind of game: a Z3D game (Rust, z3d's engine) or a three.js game (TypeScript, made
+/// for the web). Each gets its own AGENTS.md and skills.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Z3d,
+    Threejs,
+}
+
+impl Kind {
+    /// The kind of the game in `dir`.
+    pub fn of(dir: &Path) -> Kind {
+        if crate::threejs::is_game(dir) { Kind::Threejs } else { Kind::Z3d }
+    }
+
+    /// Whether a game of this kind gets `skill`.
+    fn has(self, skill: &Skill) -> bool {
+        skill.name.starts_with("z3d-threejs-") == (self == Kind::Threejs)
+    }
+
+    fn template(self) -> &'static str {
+        match self {
+            Kind::Z3d => AGENTS_TEMPLATE,
+            Kind::Threejs => THREEJS_AGENTS_TEMPLATE,
+        }
+    }
+}
+
+/// The skills a game of `kind` gets.
+pub fn skills_for(kind: Kind) -> impl Iterator<Item = &'static Skill> {
+    SKILLS.iter().filter(move |s| kind.has(s))
 }
 
 /// The folders agents read skills from, in a game.
 pub const SKILL_FOLDERS: &[&str] = &[".agents/skills", ".claude/skills"];
 
 pub const AGENTS_TEMPLATE: &str = include_str!("../../../templates/game/AGENTS.md.tmpl");
+pub const THREEJS_AGENTS_TEMPLATE: &str = include_str!("../../../templates/threejs/AGENTS.md.tmpl");
 const START: &str = "<!-- z3d:start";
 const END: &str = "<!-- z3d:end -->";
 
@@ -111,6 +168,14 @@ pub fn skill_file(skill: &Skill) -> String {
 /// rest, so an edit shows (reference files have no frontmatter).
 pub fn reference_file(reference: &Reference) -> String {
     let unsigned = format!("<!-- z3d-version: \"{}\" z3d-hash: \"\" -->\n{}", version(), reference.source);
+    let hash = short_hash(&unsigned);
+    unsigned.replacen("z3d-hash: \"\"", &format!("z3d-hash: \"{hash}\""), 1)
+}
+
+/// A file of z3d's runtime in a three.js game (src/z3d/) as z3d writes it: a first line with
+/// the z3d version and a hash of the rest, so an edit shows.
+pub fn runtime_file(source: &str) -> String {
+    let unsigned = format!("// z3d-version: \"{}\" z3d-hash: \"\"\n{source}", version());
     let hash = short_hash(&unsigned);
     unsigned.replacen("z3d-hash: \"\"", &format!("z3d-hash: \"{hash}\""), 1)
 }
@@ -145,9 +210,14 @@ fn recorded(text: &str, field: &str) -> Option<(String, bool)> {
     Some((hash, matches))
 }
 
-fn file_state(path: &Path, expected: &str) -> State {
-    let Ok(text) = fs::read_to_string(path) else { return State::Missing };
-    if text == expected {
+fn file_state(path: &Path, expected: impl AsRef<[u8]>) -> State {
+    let Ok(bytes) = fs::read(path) else { return State::Missing };
+    if bytes == expected.as_ref() {
+        return State::Current;
+    }
+    // A picture (no hash to tell an edit from an older z3d's): z3d's own, from another version.
+    let Ok(text) = String::from_utf8(bytes) else { return State::Older };
+    if text.as_bytes() == expected.as_ref() {
         return State::Current;
     }
     match recorded(&text, "z3d-hash: \"") {
@@ -157,12 +227,13 @@ fn file_state(path: &Path, expected: &str) -> State {
 }
 
 /// AGENTS.md's z3d part, for this z3d: the template's, with the skills named.
-fn agents_block() -> String {
-    let start = AGENTS_TEMPLATE.find(START).expect("the template has a start marker");
-    let end = AGENTS_TEMPLATE.find(END).expect("the template has an end marker") + END.len();
-    let block = &AGENTS_TEMPLATE[start..end];
+fn agents_block(kind: Kind) -> String {
+    let template = kind.template();
+    let start = template.find(START).expect("the template has a start marker");
+    let end = template.find(END).expect("the template has an end marker") + END.len();
+    let block = &template[start..end];
     let list = |aaa: bool| -> String {
-        let names: Vec<String> = SKILLS.iter().filter(|s| s.name.starts_with("z3d-aaa-") == aaa).map(|s| format!("`{}`", s.name)).collect();
+        let names: Vec<String> = skills_for(kind).filter(|s| s.name.starts_with("z3d-aaa-") == aaa).map(|s| format!("`{}`", s.name)).collect();
         names.join(", ")
     };
     let block = block.replace("{{skills}}", &list(false)).replace("{{aaa_skills}}", &list(true));
@@ -174,21 +245,22 @@ fn agents_block() -> String {
 }
 
 /// AGENTS.md for a new game.
-pub fn agents_file(display_name: &str) -> String {
-    let start = AGENTS_TEMPLATE.find(START).unwrap();
-    let end = AGENTS_TEMPLATE.find(END).unwrap() + END.len();
-    format!("{}{}{}", &AGENTS_TEMPLATE[..start], agents_block(), &AGENTS_TEMPLATE[end..]).replace("{{display_name}}", display_name)
+pub fn agents_file(display_name: &str, kind: Kind) -> String {
+    let template = kind.template();
+    let start = template.find(START).unwrap();
+    let end = template.find(END).unwrap() + END.len();
+    format!("{}{}{}", &template[..start], agents_block(kind), &template[end..]).replace("{{display_name}}", display_name)
 }
 
 /// The z3d part of an AGENTS.md: its byte range, and its state.
-fn agents_state(text: &str) -> (Option<(usize, usize)>, State) {
+fn agents_state(text: &str, kind: Kind) -> (Option<(usize, usize)>, State) {
     let (Some(start), Some(end)) = (text.find(START), text.find(END)) else { return (None, State::Missing) };
     if end < start {
         return (None, State::Missing);
     }
     let end = end + END.len();
     let block = &text[start..end];
-    if block == agents_block() {
+    if block == agents_block(kind) {
         return (Some((start, end)), State::Current);
     }
     let state = match recorded(block, "hash:") {
@@ -229,16 +301,21 @@ fn gemini_settings(existing: Option<&str>) -> Result<Option<String>> {
     Ok(Some(text))
 }
 
-/// Writes everything for a new game (whose folder has none of it yet).
+/// Writes everything for a new Z3D game (whose folder has none of it yet).
 pub fn write_new(dir: &Path, display_name: &str) -> Result<()> {
-    write(&dir.join("AGENTS.md"), &agents_file(display_name))?;
+    write_new_kind(dir, display_name, Kind::Z3d)
+}
+
+/// Writes everything for a new game of `kind` (whose folder has none of it yet).
+pub fn write_new_kind(dir: &Path, display_name: &str, kind: Kind) -> Result<()> {
+    write(&dir.join("AGENTS.md"), &agents_file(display_name, kind))?;
     if let Some(settings) = gemini_settings(None)? {
         write(&dir.join(".gemini/settings.json"), &settings)?;
     }
     for folder in SKILL_FOLDERS {
-        for skill in SKILLS {
+        for skill in skills_for(kind) {
             for (file, contents) in skill_files(skill) {
-                write(&dir.join(folder).join(skill.name).join(file), &contents)?;
+                write_bytes(&dir.join(folder).join(skill.name).join(file), &contents)?;
             }
         }
     }
@@ -246,6 +323,10 @@ pub fn write_new(dir: &Path, display_name: &str) -> Result<()> {
 }
 
 fn write(path: &Path, contents: &str) -> Result<()> {
+    write_bytes(path, contents.as_bytes())
+}
+
+fn write_bytes(path: &Path, contents: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("Couldn't create {}: {e}", parent.display()))?;
     }
@@ -300,6 +381,7 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
     let cwd = std::env::current_dir().map_err(|e| format!("Couldn't read the current folder: {e}"))?;
     let project = crate::engine::Project::find(&cwd)?;
     let dir = &project.dir;
+    let kind = Kind::of(dir);
     let mut entries = Vec::new();
     let mut changed = 0;
     let mut kept = 0;
@@ -308,7 +390,7 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
     let agents_path = dir.join("AGENTS.md");
     let existing = fs::read_to_string(&agents_path).ok();
     let (range, state) = match &existing {
-        Some(text) => agents_state(text),
+        Some(text) => agents_state(text, kind),
         None => (None, State::Missing),
     };
     let mut action = None;
@@ -320,18 +402,18 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
                 kept += 1;
             }
             (_, Some(text), Some((start, end))) => {
-                write(&agents_path, &format!("{}{}{}", &text[..start], agents_block(), &text[end..]))?;
+                write(&agents_path, &format!("{}{}{}", &text[..start], agents_block(kind), &text[end..]))?;
                 action = Some("written");
                 changed += 1;
             }
             (_, Some(text), None) => {
                 // An AGENTS.md of the game's own: z3d's part goes first.
-                write(&agents_path, &format!("{}\n\n{text}", agents_block()))?;
+                write(&agents_path, &format!("{}\n\n{text}", agents_block(kind)))?;
                 action = Some("written");
                 changed += 1;
             }
             (_, None, _) => {
-                write(&agents_path, &agents_file(&crate::export::title_case(&project.name)))?;
+                write(&agents_path, &agents_file(&crate::export::title_case(&project.name), kind))?;
                 action = Some("written");
                 changed += 1;
             }
@@ -361,8 +443,32 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
     }
     entries.push(Entry { path: ".gemini/settings.json (reads AGENTS.md)".into(), state, action });
 
+    // A three.js game's copy of z3d's runtime (src/z3d/), kept like the skills.
+    if kind == Kind::Threejs {
+        for (file, source) in crate::threejs::RUNTIME {
+            let path = dir.join(file);
+            let contents = runtime_file(source);
+            let state = file_state(&path, &contents);
+            let mut action = None;
+            if update {
+                action = Some(match state {
+                    State::Current => "unchanged",
+                    State::Edited if !force => {
+                        kept += 1;
+                        "kept"
+                    }
+                    _ => {
+                        write(&path, &contents)?;
+                        changed += 1;
+                        "written"
+                    }
+                });
+            }
+            entries.push(Entry { path: format!("{file} (z3d's runtime)"), state, action });
+        }
+    }
     for folder in SKILL_FOLDERS {
-        for skill in SKILLS {
+        for skill in skills_for(kind) {
             for (file, contents) in skill_files(skill) {
                 let path = dir.join(folder).join(skill.name).join(&file);
                 let state = file_state(&path, &contents);
@@ -375,7 +481,7 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
                             "kept"
                         }
                         _ => {
-                            write(&path, &contents)?;
+                            write_bytes(&path, &contents)?;
                             changed += 1;
                             "written"
                         }
@@ -480,10 +586,12 @@ mod tests {
         assert_eq!(file_state(&path, &text), State::Older);
         let _ = fs::remove_dir_all(&dir);
 
-        let agents = agents_file("Game");
-        assert_eq!(agents_state(&agents).1, State::Current);
-        assert_eq!(agents_state(&agents.replace("The loop", "Loop")).1, State::Edited);
-        assert!(!agents.contains("{{"));
+        for kind in [Kind::Z3d, Kind::Threejs] {
+            let agents = agents_file("Game", kind);
+            assert_eq!(agents_state(&agents, kind).1, State::Current);
+            assert_eq!(agents_state(&agents.replace("The loop", "Loop"), kind).1, State::Edited, "{kind:?}");
+            assert!(!agents.contains("{{"), "{kind:?}");
+        }
     }
 
     #[test]

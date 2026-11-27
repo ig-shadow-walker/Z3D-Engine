@@ -7,6 +7,7 @@ use std::sync::Arc;
 use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::prelude::*;
 use kira::sound::static_sound::StaticSoundData;
+#[cfg(not(target_arch = "wasm32"))]
 use kira::sound::streaming::StreamingSoundData;
 
 /// Files at most this big are decoded when loaded; bigger ones stream.
@@ -26,14 +27,16 @@ impl SoundFile {
     /// Reads a file's bytes (decoding it when short).
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let bytes: Arc<[u8]> = bytes.into();
-        if bytes.len() <= DECODE_UP_TO {
-            let decoded = StaticSoundData::from_cursor(std::io::Cursor::new(bytes.clone())).map_err(|e| e.to_string())?;
-            let duration = decoded.duration().as_secs_f64();
-            Ok(SoundFile { bytes, decoded: Some(decoded), duration })
-        } else {
+        // Long files stream as they play; in a web browser, where kira can't stream, every
+        // file is decoded whole.
+        #[cfg(not(target_arch = "wasm32"))]
+        if bytes.len() > DECODE_UP_TO {
             let streaming = StreamingSoundData::from_cursor(std::io::Cursor::new(bytes.clone())).map_err(|e| e.to_string())?;
-            Ok(SoundFile { duration: streaming.duration().as_secs_f64(), bytes, decoded: None })
+            return Ok(SoundFile { duration: streaming.duration().as_secs_f64(), bytes, decoded: None });
         }
+        let decoded = StaticSoundData::from_cursor(std::io::Cursor::new(bytes.clone())).map_err(|e| e.to_string())?;
+        let duration = decoded.duration().as_secs_f64();
+        Ok(SoundFile { bytes, decoded: Some(decoded), duration })
     }
 
     /// Whether it streams as it plays (long files).

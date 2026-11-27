@@ -1,12 +1,12 @@
 ---
 name: z3d-export
-description: Exporting and shipping z3d games - z3d build for macOS, iOS, Android, Windows and Linux, running on the iOS Simulator and Android phones or emulator (z3d run --target), z3d doctor, z3d setup and the platform licenses a person accepts, the app's name, identifier, icon and orientation, release size flags, and where builds land. Use for build, export, release, package, ship, APK, app bundle, .app, .exe, phone, simulator, Steam Deck or "make it run on ...".
+description: Exporting and shipping z3d games - z3d build for macOS, iOS, Android, Windows, Linux and the web (WebAssembly, WebGPU), running on the iOS Simulator and Android phones or emulator (z3d run --target), z3d doctor, z3d setup and the platform licenses a person accepts, the app's name, identifier, icon and orientation, release size flags, and where builds land. Use for build, export, release, package, ship, APK, app bundle, .app, .exe, phone, simulator, Steam Deck, browser, web, itch.io or "make it run on ...".
 ---
 
 # Export
 
 `z3d build --target <platform>` turns the game into an optimised release in its `dist/`
-folder: macOS, iOS, Android, Windows or Linux. `z3d run --target ios` or `--target android`
+folder: macOS, iOS, Android, Windows, Linux or the web. `z3d run --target ios` or `--target android`
 builds a test version and runs it on the iOS Simulator or an Android phone or emulator. z3d
 installs each platform's tools itself, the first time a build needs them, into `~/.z3d`.
 
@@ -37,6 +37,8 @@ installs each platform's tools itself, the first time a build needs them, into `
   - Windows: `dist/windows/<x64|arm64>/<display_name>/`, the .exe and its assets, and a .zip.
   - Linux: `dist/linux/<x64|arm64>/<display_name>/`, the program, assets and icon, and a
     .tar.gz; built for glibc 2.31, so it runs on practically every Linux PC and the Steam Deck.
+  - Web: `dist/web/`, the page (`index.html`), the game as WebAssembly (`game_bg.wasm`, with
+    `game.js`) and its assets, for any static web host.
 - Windows, Linux and Android build from any computer. macOS and iOS need a Mac; iOS needs the
   full Xcode, opened once.
 - Licenses are for a person to accept, never an agent: Google's Android SDK terms
@@ -75,7 +77,19 @@ installs each platform's tools itself, the first time a build needs them, into `
    `z3d setup linux`, and for games that use them `z3d setup jolt`, `z3d setup physx`,
    `z3d setup sdl` (game controllers) and `z3d setup recast` (navigation). `z3d toolchain list`
    shows what's installed and its size; `z3d toolchain clean --dry-run` what could go.
-6. Size and speed. The template's `[profile.release]` strips symbols, builds each library as
+6. The web: `z3d build --target web` compiles the game to WebAssembly and writes `dist/web/`.
+   It needs WebGPU in the browser (recent Chrome, Edge and Safari; Firefox where it's on).
+   Browsers can't run Jolt, PhysX or navigation: pick rapier or avian in `[physics]`, and leave
+   out `[navigation]`. Saves and players' settings last for the browser session only. Try it
+   with `python3 -m http.server -d dist/web 8000`, then open http://localhost:8000, and play
+   it once before hosting. Hosting is the person's step: itch.io (zip the folder), Netlify,
+   GitHub Pages, their own server serving `.wasm` as `application/wasm`.
+   When the person asks to put an existing game on the web, ask first whether they want this
+   export (the same game; a small 3D game is about 12 MB to download, compressed) or a rebuild as a three.js game (a
+   small download that starts at once, web only): a rebuild is a rewrite into a new project
+   (`z3d new <name> --target web --engine threejs`), weeks of work for a big game, and the
+   original stays as it is.
+7. Size and speed. The template's `[profile.release]` strips symbols, builds each library as
    one unit and aborts on panics. Change it for every build in Cargo.toml, or for one build with
    `z3d build --target linux --lto thin`, `--strip off`, `--codegen-units 16`, `--panic unwind`:
    ```toml
@@ -90,7 +104,7 @@ installs each platform's tools itself, the first time a build needs them, into `
    build, `lto = "thin"` 9% bigger, `opt-level = "z"` 9% smaller and slower code. What makes
    the biggest difference is what's built in: a 2D game's `[render] 3d = false` (in 2D games
    `z3d new` makes) leaves out 3D drawing, 15% less.
-6. Exports keep only the Bevy types the game uses registered for reflection (what scene files,
+8. Exports keep only the Bevy types the game uses registered for reflection (what scene files,
    saves and glTF models find types through), about a fifth smaller: those named in its scene,
    animation and effect files and in the text (strings) of its code, and what glTF models need
    when assets/ has any. The game's own types, z3d's and the physics engine's are always kept.

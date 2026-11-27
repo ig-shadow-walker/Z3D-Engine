@@ -182,6 +182,11 @@ impl PluginGroup for Z3dPlugins {
         if let Some(window) = platform_window().or_else(|| desktop_window(&self.settings)) {
             plugins = plugins.set(WindowPlugin { primary_window: Some(window), ..default() });
         }
+        // In a web browser, assets come from the server beside the page, and asking it for a
+        // `.meta` file beside each one would cost a request (and a 404) per asset.
+        #[cfg(target_arch = "wasm32")]
+        return plugins.set(AssetPlugin { meta_check: bevy::asset::AssetMetaCheck::Never, ..default() });
+        #[cfg(not(target_arch = "wasm32"))]
         match exported_assets_dir() {
             Some(dir) => plugins.set(AssetPlugin {
                 file_path: dir.to_string_lossy().into_owned(),
@@ -264,7 +269,14 @@ fn platform_window() -> Option<Window> {
     })
 }
 
-#[cfg(not(target_os = "ios"))]
+/// In a web browser the game draws into the page's `<canvas id="z3d">` (z3d's web export
+/// writes it), filling the canvas's parent.
+#[cfg(target_arch = "wasm32")]
+fn platform_window() -> Option<Window> {
+    Some(Window { canvas: Some("#z3d".into()), fit_canvas_to_parent: true, ..default() })
+}
+
+#[cfg(not(any(target_os = "ios", target_arch = "wasm32")))]
 fn platform_window() -> Option<Window> {
     None
 }

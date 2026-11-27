@@ -1,0 +1,19 @@
+# The game's settings for z3d. This game is made with three.js: z3d runs, checks, tests and
+# exports it (`z3d run`, `z3d check`, `z3d playtest`, `z3d build --target web`), and the
+# game's own code is TypeScript in src/.
+engine = "threejs"
+
+[app]
+# The name people see (the page's title).
+display_name = "{{display_name}}"
+
+[window]
+# The size z3d's pictures and its browser window use unless told otherwise.
+width = 1280
+height = 720
+
+[web]
+# How the game draws while you develop it: "auto" (WebGPU where the browser has it, WebGL2
+# otherwise, as players get it) or "webgl2" (always the fallback: to check the game on
+# browsers without WebGPU). Exports always use "auto".
+renderer = "auto"

@@ -36,6 +36,12 @@ pub fn data_dir(settings: &crate::Settings) -> Option<PathBuf> {
     {
         home().map(|h| h.join("Library").join("Application Support").join(name))
     }
+    // Web browsers have no folders for the game (saves and settings stay for this session).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (name, home);
+        None
+    }
     #[cfg(windows)]
     {
         let _ = home;

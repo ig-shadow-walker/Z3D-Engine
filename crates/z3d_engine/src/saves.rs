@@ -586,6 +586,9 @@ fn apply_resource(world: &mut World, registry: &TypeRegistry, name: &str, text: 
 
 /// Now, in UTC: `2026-11-20 16:40:12`.
 fn utc_now() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let seconds = (js_sys::Date::now() / 1000.0) as i64;
+    #[cfg(not(target_arch = "wasm32"))]
     let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) as i64;
     let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
     // Days since 1970 to a date (Howard Hinnant's civil-from-days).

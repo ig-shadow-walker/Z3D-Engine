@@ -24,6 +24,8 @@ mod reflection;
 mod settings;
 mod simulator;
 mod skills;
+mod threejs;
+mod web;
 #[cfg(test)]
 mod skills_check;
 mod toolchain;
@@ -40,10 +42,24 @@ use clap::{Parser, Subcommand, ValueEnum};
 use engine::{Engine, Project};
 
 #[derive(Parser)]
-#[command(name = "z3d", version, about = "Create, run and export Z3D games.")]
+#[command(
+    name = "z3d",
+    version,
+    about = "Create, run and export Z3D games, and three.js web games.",
+    after_help = "In a three.js game (z3d.toml: engine = \"threejs\") these work: new, run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, call and skills. The others are Z3D's engine's and say so."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+/// The engine a new web game is made with.
+#[derive(clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
+enum WebEngine {
+    /// three.js, in TypeScript: web only.
+    Threejs,
+    /// Z3D's own engine, exported to the web (and to computers and phones).
+    Z3d,
 }
 
 #[derive(Subcommand)]
@@ -66,8 +82,19 @@ enum Command {
         /// with a sun.
         #[arg(long)]
         raytracing: bool,
+        /// The platform the game is made for first. `web` needs --engine: ask the person which
+        /// they want. Leave it out for a Z3D game (computers and phones, and the web by export).
+        #[arg(long, value_enum)]
+        target: Option<Target>,
+        /// With --target web, the engine: `threejs` (a TypeScript three.js game: a small
+        /// download that starts at once, web only; moving it to computers or phones later
+        /// means rebuilding it) or `z3d` (a Z3D game exported to the web: a bigger download,
+        /// and the same game also builds for computers and phones). The person decides.
+        #[arg(long, value_enum, requires = "target")]
+        engine: Option<WebEngine>,
     },
-    /// Build the game in the current folder with the engine's Rust version, then start it.
+    /// Build the game in the current folder with the engine's Rust version, then start it. A
+    /// three.js game opens in a browser window instead (its Vite server and Chromium).
     ///
     /// Compiler errors are listed with their file, line and fix suggestions. z3d exits
     /// with the game's own exit code, or 1 if the build failed.
@@ -444,7 +471,8 @@ enum Command {
     },
     /// Check the game is in working order: z3d.toml is valid, the code builds, every scene
     /// file loads (with only components, fields and values the game has), and every asset
-    /// file the scenes name exists. Exits with 1 if anything is wrong.
+    /// file the scenes name exists. For a three.js game: z3d.toml, the TypeScript, and the game
+    /// starting and playing 30 steps in a browser without errors. Exits with 1 if anything is wrong.
     Check {
         /// Print the result as JSON on stdout.
         #[arg(long)]
@@ -551,9 +579,13 @@ enum Command {
     /// Builds an optimised release into the game's dist/ folder. For macOS, --chip chooses
     /// Apple Silicon, Intel or both (one app each); in a terminal z3d asks if it's left out.
     /// For iOS, one app runs on iPhone and iPad; --simulator builds it for the iOS Simulator.
+    /// For the web, the game as WebAssembly drawn with WebGPU, in dist/web.
     ///
     /// The size optimisations come from the game's [profile.release] in Cargo.toml. Each
     /// flag below overrides one of them for this build only.
+    ///
+    /// A three.js game builds for the web only (`--target web`: Vite's production build in
+    /// dist/web, without z3d's development bridge); the other flags don't apply to it.
     Build {
         /// Platform to export for.
         #[arg(long, value_enum)]
@@ -1145,6 +1177,8 @@ enum SetupPlatform {
     Sdl,
     /// Recast's source, for navigation (otherwise downloaded by the first build of a game with [navigation]).
     Recast,
+    /// The tools three.js games use with z3d: Playwright and its Chromium (otherwise installed the first time a command needs them).
+    Web,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -1154,6 +1188,8 @@ enum Target {
     Android,
     Windows,
     Linux,
+    /// Web browsers.
+    Web,
 }
 
 impl Target {
@@ -1163,7 +1199,7 @@ impl Target {
             Target::Macos => cfg!(target_os = "macos"),
             Target::Windows => cfg!(windows),
             Target::Linux => cfg!(target_os = "linux"),
-            Target::Ios | Target::Android => false,
+            Target::Ios | Target::Android | Target::Web => false,
         }
     }
 
@@ -1174,6 +1210,7 @@ impl Target {
             Target::Android => "android",
             Target::Windows => "windows",
             Target::Linux => "linux",
+            Target::Web => "web",
         }
     }
 }
@@ -1191,12 +1228,39 @@ fn main() -> ExitCode {
     }
     release::remove_old_program();
     let mut json = false;
-    let result = match Cli::parse().command {
+    let command = Cli::parse().command;
+    if let Some((result, json)) = threejs_command(&command) {
+        return finish(result, json);
+    }
+    let result = match command {
         Command::Link => link().map(|()| 0),
-        Command::New { path, physics, look, raytracing } => {
-            let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
-            new_game(&path, physics.engine(), look, raytracing).map(|()| 0)
-        }
+        Command::New { path, physics, look, raytracing, target, engine } => match (target, engine) {
+            (Some(Target::Web), None) => Err(
+                "A web game can be made with three.js or with Z3D's own engine, and the person decides. Ask them, with what each means:\n\
+                 - three.js (`--engine threejs`): a TypeScript game; a small download that starts at once; web only (moving it to computers or phones later means rebuilding it).\n\
+                 - Z3D (`--engine z3d`): a Z3D game exported to the web; a bigger download; the same game also builds for computers and phones.\n\
+                 Then run `z3d new <name> --target web --engine <their choice>`."
+                    .into(),
+            ),
+            (Some(Target::Web), Some(WebEngine::Threejs)) => threejs::new_game(&path, false),
+            (Some(Target::Web), Some(WebEngine::Z3d)) => {
+                let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
+                match physics.engine() {
+                    Some(physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) => {
+                        Err("Jolt and PhysX don't run in web browsers: pick rapier (the default) or avian for a web game.".into())
+                    }
+                    engine => new_game(&path, engine, look, raytracing).map(|()| 0),
+                }
+            }
+            (Some(other), _) if other != Target::Web => Err(format!(
+                "--target {} isn't needed: a Z3D game builds for every platform (`z3d new <name>`). --target is for web games, which pick an engine.",
+                other.name()
+            )),
+            _ => {
+                let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
+                new_game(&path, physics.engine(), look, raytracing).map(|()| 0)
+            }
+        },
         Command::Describe { address, all, json: as_json } => {
             json = as_json;
             agent::describe(&address, all, as_json)
@@ -1518,6 +1582,7 @@ fn main() -> ExitCode {
                 Some(SetupPlatform::Physx) => physics::setup_source(physics::PhysicsEngine::Physx, as_json),
                 Some(SetupPlatform::Sdl) => input::setup_sdl(as_json),
                 Some(SetupPlatform::Recast) => input::setup_recast(as_json),
+                Some(SetupPlatform::Web) => threejs::setup(as_json),
             }
         }
     };
@@ -1539,6 +1604,80 @@ fn parse_size(text: &str) -> Result<(u32, u32), String> {
     let (width, height) = text.split_once(['x', 'X', '×']).ok_or("write the size as WIDTHxHEIGHT, such as 1280x720")?;
     let number = |n: &str| n.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(format!("`{n}` isn't a size"));
     Ok((number(width)?, number(height)?))
+}
+
+/// A command run in a three.js game's folder: z3d's own commands for it (run, check, the web
+/// build), None for the ones that work on any game (pictures, queries, the clock, input,
+/// playtests), and a refusal for the ones only Z3D's engine has. None outside a three.js game.
+fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
+    let project = threejs::current()?;
+    let refuse = |what: &str, json: bool| -> Option<(engine::Result<u8>, bool)> {
+        Some((
+            Err(format!(
+                "{what} is for Z3D games; this is a three.js game (its z3d.toml says engine = \"threejs\"). For three.js games z3d has: run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop and skills; the game's own code is in src/."
+            )),
+            json,
+        ))
+    };
+    match command {
+        Command::Run { target, headless, json, .. } => match target {
+            None | Some(Target::Web) => Some((threejs::run(&project, *headless, *json), *json)),
+            Some(other) => Some((Err(format!("A three.js game runs in a browser: `z3d run` (not --target {}).", other.name())), *json)),
+        },
+        Command::Check { json } => Some((threejs::check(&project, *json), *json)),
+        Command::Build { target: Target::Web, json, .. } => Some((threejs::build(&project, *json), *json)),
+        Command::Build { target, json, .. } => Some((
+            Err(format!(
+                "A three.js game exports to the web only: `z3d build --target web`. Moving it to {} means rebuilding it as a Z3D game (ask the person first: it's a rewrite).",
+                target.name()
+            )),
+            *json,
+        )),
+        Command::Set { live: false, json, .. } => Some((
+            Err("A three.js game has no scene files to change: try a value with `z3d set --live <address> <target> <value>`, then change the code in src/.".into()),
+            *json,
+        )),
+        Command::Playtest { exported: true, json, .. } => Some((
+            Err("--exported is for Z3D games. A three.js game's export is checked by `z3d build --target web`.".into()),
+            *json,
+        )),
+        Command::New { .. }
+        | Command::Shot { .. }
+        | Command::Query { .. }
+        | Command::Describe { .. }
+        | Command::Set { .. }
+        | Command::Pause { .. }
+        | Command::Step { .. }
+        | Command::Resume { .. }
+        | Command::Press { .. }
+        | Command::Click { .. }
+        | Command::Playtest { .. }
+        | Command::Profile { .. }
+        | Command::Stop { .. }
+        | Command::Call { .. }
+        | Command::Skills { .. }
+        | Command::Doctor { .. }
+        | Command::Setup { .. }
+        | Command::Toolchain { .. }
+        | Command::Engine { .. }
+        | Command::Upgrade { .. }
+        | Command::Release { .. }
+        | Command::Docs { .. } => None,
+        Command::Physics { json, .. } => refuse("`z3d physics`", *json),
+        Command::Look { json, .. } => refuse("`z3d look`", *json),
+        Command::Render { json, .. } => refuse("`z3d render`", *json),
+        Command::Save { json, .. } | Command::Load { json, .. } | Command::Saves { json, .. } => refuse("Z3D's save games", *json),
+        Command::Text { json, .. } => refuse("`z3d text`", *json),
+        Command::Nav { json, .. } => refuse("`z3d nav`", *json),
+        Command::Light { json, .. } => refuse("`z3d light`", *json),
+        Command::Fx { json, .. } => refuse("`z3d fx`", *json),
+        Command::Anim { json, .. } => refuse("`z3d anim`", *json),
+        Command::Audio { json, .. } => refuse("`z3d audio`", *json),
+        Command::Input { json, .. } => refuse("`z3d input`", *json),
+        Command::Model { json, .. } => refuse("`z3d model`", *json),
+        Command::Types { json, .. } => refuse("`z3d types`", *json),
+        _ => refuse("This command", false),
+    }
 }
 
 fn finish(result: engine::Result<u8>, json: bool) -> ExitCode {

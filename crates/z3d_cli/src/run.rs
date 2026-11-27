@@ -185,7 +185,7 @@ pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: b
     }
     // Game controllers: SDL's controller code, built with the game (Android's come through
     // its activity instead).
-    if !profile.target.as_deref().is_some_and(|t| t.contains("android")) {
+    if !profile.target.as_deref().is_some_and(|t| t.contains("android") || t.contains("wasm32")) {
         let (var, dir) = crate::input::ensure_sdl(engine, json)?;
         command.env(var, dir);
     }
@@ -557,6 +557,7 @@ fn launch(project: &Project, executable: &Path, options: &RunOptions) -> Result<
         background: std::env::var_os(crate::agent::BACKGROUND_VAR).is_some(),
         started: crate::agent::now(),
         program: Some(executable.to_path_buf()),
+        engine: None,
     };
     if let Err(e) = session.save(&project.dir) {
         eprintln!("{e}");

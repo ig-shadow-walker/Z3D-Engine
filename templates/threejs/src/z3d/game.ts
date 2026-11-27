@@ -1,0 +1,169 @@
+// z3d's runtime for three.js games: the game. It owns the renderer (WebGPU where the browser
+// has it, WebGL2 otherwise: one `WebGPURenderer`, shaders in TSL work on both), the scene and
+// camera, the clock, input and random numbers, and runs the game's systems once a tick.
+//
+//   const game = await Game.create(canvas, { input: { move: ["WASD", "gamepad:LeftStick"] } });
+//   game.each((time) => { ... });   // every tick, in the order added
+//   game.start();
+//
+// While the game is developed, z3d's bridge (bridge.ts, left out of `z3d build --target web`)
+// lets z3d's commands drive it: pictures, queries, pausing and stepping, presses, playtests.
+
+import * as THREE from "three/webgpu";
+import { Clock, type Time } from "./clock";
+import { Input, type Bindings } from "./input";
+import { Random } from "./random";
+import { Shake, ShakeOn } from "./feel";
+import { component } from "./world";
+
+export type System = (time: Time) => void;
+
+export interface GameOptions {
+  // The actions and their bindings (see input.ts).
+  input: Bindings;
+  // Random numbers start from this (none: different every run). Playtests set their own.
+  seed?: number;
+  // The colour where nothing is drawn.
+  background?: THREE.ColorRepresentation;
+}
+
+// Frame times kept for `z3d profile`.
+export class FrameStats {
+  frames: number[] = [];
+  updates: number[] = [];
+  draws: number[] = [];
+  since = performance.now();
+
+  reset(): void {
+    this.frames = [];
+    this.updates = [];
+    this.draws = [];
+    this.since = performance.now();
+  }
+
+  add(list: number[], ms: number): void {
+    list.push(ms);
+    if (list.length > 3600) list.shift();
+  }
+}
+
+export class Game {
+  readonly renderer: THREE.WebGPURenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera: THREE.PerspectiveCamera;
+  readonly clock = new Clock();
+  readonly time: Time = this.clock;
+  readonly random: Random;
+  readonly input: Input;
+  // The camera's shake: `game.shake.add(0.5)` on a hit.
+  readonly shake = new Shake();
+  readonly stats = new FrameStats();
+  // "webgpu" or "webgl2", once started.
+  backend: "webgpu" | "webgl2" = "webgl2";
+  // Frames drawn.
+  frame = 0;
+  // The last drawn frame's draw calls and triangles, post-processing included (`z3d profile`
+  // reports them).
+  drawCalls = 0;
+  triangles = 0;
+  // Post-processing (bloom, a shockwave, colour grading): when set, frames are drawn through
+  // it instead of straight to the screen. Build it on `game.renderer`, `game.scene` and
+  // `game.camera` (see the z3d-threejs-render skill).
+  pipeline: THREE.RenderPipeline | null = null;
+  // Set by z3d while it takes a picture: the loop doesn't draw over it.
+  holdDrawing = false;
+  private readonly systems: System[] = [];
+  private readonly shakeOn = new ShakeOn();
+  private lastFrame = 0;
+  private running = false;
+
+  private constructor(readonly canvas: HTMLCanvasElement, options: GameOptions) {
+    const params = new URLSearchParams(location.search);
+    const seed = params.get("z3d-seed");
+    this.random = new Random(seed !== null ? Number(seed) : (options.seed ?? Math.floor(Math.random() * 2 ** 32)));
+    this.clock.controlled = params.has("z3d-paused");
+    this.input = new Input(options.input);
+    // `[web] renderer = "webgl2"` in z3d.toml draws with the WebGL2 fallback while developing,
+    // to check the game on browsers without WebGPU.
+    this.renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL: params.has("z3d-webgl") });
+    this.renderer.shadowMap.enabled = true;
+    // Counted per drawn frame (see draw()), not per render pass.
+    this.renderer.info.autoReset = false;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.scene.background = new THREE.Color(options.background ?? 0x15171e);
+    this.camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
+    this.camera.name = "Camera";
+    this.scene.add(this.camera);
+    component(this.camera, "Shake", this.shake);
+  }
+
+  // Makes the game and its renderer (async: the GPU is asked for first).
+  static async create(canvas: HTMLCanvasElement, options: GameOptions): Promise<Game> {
+    const game = new Game(canvas, options);
+    await game.renderer.init();
+    const backend = (game.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+    game.backend = backend ? "webgpu" : "webgl2";
+    game.resize();
+    addEventListener("resize", () => game.resize());
+    return game;
+  }
+
+  // Runs `system` every tick, after the ones added before it.
+  each(system: System): void {
+    this.systems.push(system);
+  }
+
+  // One tick of the game: input, then every system, then feel.
+  tick(realSeconds: number): void {
+    const started = performance.now();
+    this.input.update();
+    this.clock.advance(realSeconds);
+    for (const system of this.systems) system(this.time);
+    this.shake.settle(this.clock.feelDelta);
+    this.input.afterTick();
+    this.stats.add(this.stats.updates, performance.now() - started);
+  }
+
+  // Draws the current state (with the camera's shake on for the picture only).
+  draw(): void {
+    const started = performance.now();
+    this.renderer.info.reset();
+    this.shakeOn.apply(this.camera, this.shake, this.clock.feelElapsed);
+    if (this.pipeline) this.pipeline.render();
+    else this.renderer.render(this.scene, this.camera);
+    this.shakeOn.remove(this.camera);
+    this.drawCalls = this.renderer.info.render.drawCalls;
+    this.triangles = this.renderer.info.render.triangles;
+    this.frame += 1;
+    this.stats.add(this.stats.draws, performance.now() - started);
+  }
+
+  resize(): void {
+    const width = this.canvas.clientWidth || innerWidth;
+    const height = this.canvas.clientHeight || innerHeight;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.setSize(width, height, false);
+    this.camera.aspect = width / Math.max(height, 1);
+    this.camera.updateProjectionMatrix();
+  }
+
+  // Starts the loop: a tick and a picture every frame (only pictures while z3d holds the
+  // clock: it steps the game itself).
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.lastFrame = performance.now();
+    const frame = (now: number) => {
+      const seconds = (now - this.lastFrame) / 1000;
+      this.stats.add(this.stats.frames, now - this.lastFrame);
+      this.lastFrame = now;
+      if (!this.clock.controlled) this.tick(seconds);
+      if (!this.holdDrawing) this.draw();
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    if (import.meta.env.DEV) {
+      void import("./bridge").then((bridge) => bridge.install(this));
+    }
+  }
+}

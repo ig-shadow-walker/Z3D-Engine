@@ -332,6 +332,7 @@ pub fn export(target: Target, choices: Choices, flags: OptimisationFlags, json: 
         Target::Android => crate::android::export(flags, json),
         Target::Windows => crate::windows::export(arch, flags, json),
         Target::Linux => crate::linux::export(arch, flags, json),
+        Target::Web => crate::web::export(flags, json),
     }
 }
 

@@ -259,7 +259,12 @@ pub struct Project {
 impl Project {
     /// Finds the game in `start` or the nearest parent folder.
     pub fn find(start: &Path) -> Result<Self> {
+        // The nearest game wins, whichever kind it is: a three.js game (its z3d.toml says so)
+        // or a Z3D game (Cargo.toml with z3d_engine). A game is one kind, never both.
         for dir in start.ancestors() {
+            if crate::threejs::is_game(dir) {
+                return Ok(crate::threejs::project_at(dir));
+            }
             let manifest_path = dir.join("Cargo.toml");
             if !manifest_path.is_file() {
                 continue;

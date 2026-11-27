@@ -30,10 +30,11 @@ pub struct PacePlugin;
 
 impl Plugin for PacePlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<DisplayRate>()
-            .add_systems(PreUpdate, read_display_rate)
-            // Last of all, so the wait covers the whole frame.
-            .add_systems(Last, wait_out_the_frame);
+        app.init_resource::<DisplayRate>().add_systems(PreUpdate, read_display_rate);
+        // Last of all, so the wait covers the whole frame. (A browser paces a web game's
+        // frames itself, and can't wait inside one.)
+        #[cfg(not(target_arch = "wasm32"))]
+        app.add_systems(Last, wait_out_the_frame);
         #[cfg(target_os = "android")]
         app.add_systems(PostUpdate, android::ask_for_frame_rate);
     }
@@ -59,6 +60,7 @@ fn read_display_rate(monitors: Query<(&Monitor, Has<PrimaryMonitor>)>, windows: 
 /// For a capped frame rate the screen doesn't pace (vsync off, or a cap below the screen's
 /// rate), waits until the next frame is due. Sleeps for most of the wait and spins for the
 /// last millisecond, as sleeping alone is too coarse to hit a rate like 144 evenly.
+#[cfg(not(target_arch = "wasm32"))]
 fn wait_out_the_frame(presets: Res<RenderPresets>, display: Res<DisplayRate>, mut next: Local<Option<Instant>>) {
     let settings = presets.settings();
     let FrameRate::Fps(cap) = settings.target_fps else {

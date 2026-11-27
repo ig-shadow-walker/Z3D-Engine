@@ -1,0 +1,64 @@
+# {{display_name}}
+
+<!-- z3d:start -->
+## Working on this game with z3d
+
+This is a web game made with three.js (TypeScript, built with Vite). The `z3d` command runs,
+inspects, tests and exports it, the same way it does Z3D's own games.
+
+- `src/game/`: the game's code. `src/main.ts` starts it with its input actions.
+- `src/z3d/`: z3d's small runtime (the game's clock, input actions, seeded random numbers,
+  camera shake and hitstop, and the world z3d's tools see). `z3d skills update` keeps it up to
+  date; change the game, not these files.
+- `public/`: models, textures and sounds, served as they are: `public/models/ship.glb` is
+  loaded as `models/ship.glb` (relative, so the web build works from any folder).
+- `z3d.toml`: `engine = "threejs"`, the game's name and window size.
+- `playtests/*.toml`: playtests, which prove the game works.
+- `.z3d/`: z3d's own files (pictures, the running game's session). Not part of the game.
+
+The renderer is three.js's `WebGPURenderer`: WebGPU where the browser has it, WebGL2
+otherwise. Write shaders and materials in TSL (`three/tsl`) so both work. Import three.js as
+`import * as THREE from "three/webgpu"`.
+
+### The loop
+
+1. Change a file in `src/` (or `public/`).
+2. `z3d check`: the code typechecks, and the game starts and plays a moment in a browser
+   without errors. Fix what it reports before anything else.
+3. Prove it works, every time:
+   - `z3d shot`, then look at the picture it saved. Seeing is the only proof of how it looks.
+   - `z3d query "<query>" --show <Component.field>` and `z3d describe <address>` for values.
+   - A playtest (`z3d playtest playtests/<name>.toml`): steps, presses and checks on a paused
+     clock, so it gives the same result every time. Add one for each thing the game must do.
+
+z3d runs the game in a browser without a window for commands that need it (installing its
+browser tools the first time), and restarts it when the code changes. `z3d run` opens a
+browser window for a person to play; `z3d stop` stops the game. `z3d build --target web`
+exports it to `dist/web` for any static web host, without z3d's development parts.
+
+### Look things up; don't guess
+
+- three.js's own documentation is at https://threejs.org/docs and its examples at
+  https://threejs.org/examples. This game pins three.js 0.187: check APIs against that version.
+- `z3d help <command>` explains a command. Every command takes `--json` for output to parse.
+
+### Skills
+
+In `.agents/skills/` (and `.claude/skills/`). Read the matching skill before working in an
+area: {{skills}}. For work on the game as a whole, start with `z3d-threejs-director`; it says
+when to read the others.
+
+### Rules
+
+- Use `game.random`, never `Math.random`, and `time.delta` from the game's clock, never the
+  wall clock: playtests rely on the game repeating exactly.
+- Installing packages (`npm install <package>`) adds to what players download: ask the person
+  first, and say what it costs.
+- After upgrading z3d, `z3d skills update` brings these instructions, the skills and
+  `src/z3d/` up to date.
+<!-- z3d:end -->
+
+## This game
+
+Notes on this game for whoever works on it next: what it is, how it's organised, what's done
+and what's left. Keep them up to date.

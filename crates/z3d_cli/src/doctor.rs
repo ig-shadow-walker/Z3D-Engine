@@ -108,7 +108,7 @@ impl Section {
     }
 }
 
-const ALL_TARGETS: [Target; 5] = [Target::Macos, Target::Ios, Target::Android, Target::Windows, Target::Linux];
+const ALL_TARGETS: [Target; 6] = [Target::Macos, Target::Ios, Target::Android, Target::Windows, Target::Linux, Target::Web];
 
 /// Runs the checks and prints the report. Returns z3d's exit code: 1 if the engine or
 /// Rust isn't ready, or if `only` names a target that isn't ready; otherwise 0.
@@ -271,6 +271,7 @@ fn target_section(target: Target, rust: &Rust, engine: Option<&Engine>) -> Secti
         Target::Android => android_checks(engine),
         Target::Windows => windows_checks(engine),
         Target::Linux => linux_checks(engine),
+        Target::Web => web_checks(rust),
     };
     let title = match target {
         Target::Macos => "macOS",
@@ -278,6 +279,7 @@ fn target_section(target: Target, rust: &Rust, engine: Option<&Engine>) -> Secti
         Target::Android => "Android",
         Target::Windows => "Windows",
         Target::Linux => "Linux",
+        Target::Web => "Web",
     };
     Section { id: target.name(), title: title.into(), checks }
 }
@@ -522,6 +524,28 @@ fn linux_checks(engine: Option<&Engine>) -> Vec<Check> {
         } else {
             Check::optional(piece.name, "only for --arch arm64", "z3d setup linux")
         });
+    }
+    checks
+}
+
+/// The web: three.js games need Node.js and z3d's browser tools; Z3D games exported to the
+/// web need the WebAssembly target and wasm-bindgen (added the first time a build needs them).
+fn web_checks(rust: &Rust) -> Vec<Check> {
+    let mut checks = Vec::new();
+    match crate::threejs::node_version() {
+        Some(version) => checks.push(Check::ok("Node.js", Some(format!("{version}, for three.js games")))),
+        None => checks.push(Check::missing("Node.js 20.19 or later", "for three.js games: install it from https://nodejs.org (or a package manager)")),
+    }
+    if crate::threejs::tools_installed() {
+        checks.push(Check::ok("Playwright and its Chromium", Some("z3d's tools for three.js games".into())));
+    } else {
+        checks.push(Check::optional("Playwright and its Chromium", "z3d's tools for three.js games; installed the first time a command needs them", "z3d setup web"));
+    }
+    checks.push(rust_target(rust, "wasm32-unknown-unknown", "Z3D games exported to the web"));
+    if crate::web::bindgen_installed() {
+        checks.push(Check::ok("wasm-bindgen", Some("for Z3D games exported to the web".into())));
+    } else {
+        checks.push(Check::optional("wasm-bindgen", "for Z3D games exported to the web; built the first time a web build needs it", "z3d build --target web"));
     }
     checks
 }

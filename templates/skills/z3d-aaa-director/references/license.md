@@ -1,6 +1,6 @@
 # Credits and licence
 
-The z3d-aaa skills adapt the game-making guidance of threejs-game-skills by Majid Manzarpour
+The z3d-aaa and z3d-threejs skills adapt the game-making guidance of threejs-game-skills by Majid Manzarpour
 (https://github.com/majidmanzarpour/threejs-game-skills), rewritten for z3d. Its licence:
 
 MIT License

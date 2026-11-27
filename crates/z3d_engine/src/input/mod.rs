@@ -22,7 +22,7 @@ pub mod bindings;
 mod feed;
 mod prompts;
 mod touch;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 mod sdl;
 
 /// Buttons beyond Bevy's standard set, the same on every platform.
@@ -129,7 +129,8 @@ impl Plugin for InputPlugin {
         app.register_type::<(GamepadDetails, ReadMotion, GamepadMotion, GamepadLight)>()
             .add_message::<TriggerRumble>()
             .add_plugins(actions::ActionsPlugin { config: self.config.clone(), save_to: self.save_to.clone() });
-        #[cfg(not(target_os = "android"))]
+        // In web browsers, Bevy reads game controllers itself (gilrs, through the browser).
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
         app.add_plugins(sdl::SdlGamepadsPlugin);
         #[cfg(target_os = "android")]
         app.add_plugins(android::AndroidGamepadsPlugin);

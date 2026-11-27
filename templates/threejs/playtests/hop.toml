@@ -1,0 +1,44 @@
+# A playtest: steps on a paused clock (1/60 s each), the same every run. `z3d playtest
+# playtests/hop.toml` runs it; `--twice` runs it in two fresh games and compares them.
+description = "The ball moves and hops, and every hop counts"
+seed = 1
+
+[[steps]]
+expect = "Spin.speed > 0.0"
+count = 1
+
+[[steps]]
+press = "move"
+value = [1.0, 0.0]
+hold = 20
+
+[[steps]]
+wait = 20
+
+[[steps]]
+expect = "name:Ball && Transform.translation.x > 2.0"
+message = "moving right moves the ball"
+
+[[steps]]
+press = "jump"
+
+[[steps]]
+wait = 10
+
+[[steps]]
+expect = "name:Ball && Transform.translation.y > 0.5"
+message = "jumping lifts the ball"
+
+[[steps]]
+wait = 60
+
+[[steps]]
+expect = "Game.hops == 1"
+message = "the hop counted"
+
+[[steps]]
+expect = "name:Hops && Text.0 == \"Hops: 1\""
+message = "the HUD shows it"
+
+[[steps]]
+shot = "hop.png"

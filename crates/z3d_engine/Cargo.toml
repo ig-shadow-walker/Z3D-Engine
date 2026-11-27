@@ -85,8 +85,15 @@ z3d_recast_sys = { path = "../z3d_recast_sys", optional = true }
 skrifa = { version = "0.44", optional = true, default-features = false, features = ["std"] }
 
 # Game controllers through SDL 3's controller code (Android's come through its activity).
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 z3d_sdl_sys = { path = "../z3d_sdl_sys" }
+
+# In web browsers: drawn with WebGPU, game controllers through the browser (gilrs), sound through
+# Web Audio (cpal's browser backend, for kira), and the browser's clock and random numbers.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+bevy = { workspace = true, features = ["webgpu", "web", "bevy_gilrs"] }
+cpal = { version = "0.18", features = ["wasm-bindgen"] }
+js-sys = "0.3"
 
 # iPhone and iPad: the audio session (whether the silent switch quiets the game).
 [target.'cfg(target_os = "ios")'.dependencies]

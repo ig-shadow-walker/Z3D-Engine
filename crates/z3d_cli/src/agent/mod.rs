@@ -70,6 +70,9 @@ pub struct Session {
     /// The game's program, to notice when it's been rebuilt since (by `z3d check`, say).
     #[serde(default)]
     pub program: Option<PathBuf>,
+    /// "threejs" for a three.js game (run by z3d's web host); none for a Z3D game.
+    #[serde(default)]
+    pub engine: Option<String>,
 }
 
 /// Seconds since 1970.
@@ -129,8 +132,28 @@ impl Session {
         (hello["pid"] == json!(session.pid) && same_dir).then_some(session)
     }
 
-    /// Sends one request and returns its result, or the game's error.
+    /// Sends one request and returns its result, or the game's error. A three.js game's
+    /// queries, descriptions and snapshots are worked out here from its world (see
+    /// `crate::threejs::world`), so they mean the same as in a Z3D game.
     pub fn call(&self, method: &str, params: Option<Value>) -> Result<Value> {
+        if self.engine.as_deref() == Some("threejs") && matches!(method, "z3d.query" | "z3d.describe" | "z3d.snapshot") {
+            let world = self.call_game("z3d.world", None)?;
+            let params = params.unwrap_or(Value::Null);
+            return match method {
+                "z3d.query" => {
+                    let show: Vec<String> = params["show"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                    crate::threejs::world::query(&world, params["query"].as_str().unwrap_or(""), &show)
+                }
+                "z3d.describe" => crate::threejs::world::describe(&world, params["address"].as_str().unwrap_or("")),
+                _ => Ok(crate::threejs::world::snapshot(&world)),
+            }
+            .map_err(|e| format!("The game couldn't do `{method}`: {e}"));
+        }
+        self.call_game(method, params)
+    }
+
+    /// Sends one request to the game itself.
+    fn call_game(&self, method: &str, params: Option<Value>) -> Result<Value> {
         let mut request = json!({ "jsonrpc": "2.0", "method": method, "id": 1 });
         if let Some(params) = params {
             request["params"] = params;
@@ -407,6 +430,12 @@ pub fn stop(json: bool) -> Result<u8> {
         return Ok(0);
     };
     session.call("z3d.quit", None)?;
+    // Until it has really gone, so the next command starts a new game rather than reaching
+    // the one closing.
+    let start = std::time::Instant::now();
+    while Session::find(&project).is_some() && start.elapsed() < std::time::Duration::from_secs(15) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     if json {
         emit(json!({ "event": "stopped", "was_running": true, "pid": session.pid }));
     } else {
@@ -585,8 +614,14 @@ pub fn set_live(address: &str, target: &str, value: Option<&str>, json: bool) ->
         emit(event);
     } else {
         println!("Changed {} in the running game (not its file):", result["address"].as_str().unwrap_or(address));
-        println!("{}", result["component"].as_str().unwrap_or("?"));
-        eprintln!("Drop live changes with `z3d reload`; keep one by running the same `z3d set` without --live.");
+        if session.engine.as_deref() == Some("threejs") {
+            let field = result["field"].as_str().filter(|f| !f.is_empty()).map(|f| format!(".{f}")).unwrap_or_default();
+            println!("{}{field} = {}", result["component"].as_str().unwrap_or("?"), result["value"].as_str().unwrap_or("?"));
+            eprintln!("It lasts until the game restarts; keep it by changing the code in src/.");
+        } else {
+            println!("{}", result["component"].as_str().unwrap_or("?"));
+            eprintln!("Drop live changes with `z3d reload`; keep one by running the same `z3d set` without --live.");
+        }
     }
     Ok(0)
 }

@@ -171,23 +171,55 @@ pub fn profile(seconds: f64, json: bool) -> Result<u8> {
     let row = |name: &str, s: &serde_json::Value| {
         println!("{name:<10} {:>8} {:>8} {:>8} {:>8} {:>8}", ms(&s["average"]), ms(&s["p50"]), ms(&s["p95"]), ms(&s["p99"]), ms(&s["worst"]));
     };
-    println!(
-        "{} frames, {:.1} frames a second, {} entities from scene files ({} in all){}",
-        stats["frames"],
-        stats["frames_per_second"].as_f64().unwrap_or(0.0),
-        stats["scene_entities"],
-        stats["entities"],
-        if stats["headless"] == json!(true) { " (headless)" } else { "" },
-    );
+    // A three.js game says how it draws; it draws every frame, with or without a window.
+    let threejs = stats["backend"].as_str();
+    match threejs {
+        Some(backend) => println!(
+            "{} frames, {:.1} frames a second, {} objects in the scene, drawing with {backend}{}",
+            stats["frames"],
+            stats["frames_per_second"].as_f64().unwrap_or(0.0),
+            stats["scene_entities"],
+            if stats["headless"] == json!(true) { " (headless: frame times there aren't a player's; profile a window from `z3d run`)" } else { "" },
+        ),
+        None => println!(
+            "{} frames, {:.1} frames a second, {} entities from scene files ({} in all){}",
+            stats["frames"],
+            stats["frames_per_second"].as_f64().unwrap_or(0.0),
+            stats["scene_entities"],
+            stats["entities"],
+            if stats["headless"] == json!(true) { " (headless)" } else { "" },
+        ),
+    }
     println!();
     println!("{:<10} {:>8} {:>8} {:>8} {:>8} {:>8}", "ms", "average", "p50", "p95", "p99", "worst");
     row("update", &stats["update_ms"]);
-    row("  physics", &stats["physics_ms"]);
+    if threejs.is_none() {
+        row("  physics", &stats["physics_ms"]);
+    }
     row("render", &stats["render_ms"]);
-    row("  waiting", &stats["wait_ms"]);
+    if threejs.is_none() {
+        row("  waiting", &stats["wait_ms"]);
+    }
     row("frame", &stats["frame_ms"]);
     let passes = stats["render_passes"].as_array().cloned().unwrap_or_default();
-    if passes.is_empty() && stats["headless"] == json!(true) {
+    if threejs.is_some() {
+        println!();
+        println!(
+            "The last frame: {} draw calls, {} triangles. (update: the game's systems for a tick; render: three.js's render call on the CPU; the GPU's own time shows in the frame time.)",
+            stats["draw_calls"], stats["triangles"]
+        );
+        println!();
+        match stats["limited_by"].as_str() {
+            Some("display") => println!("Frames keep to the screen's refresh: the browser waits for it, so there's room to spare."),
+            Some("gpu") => println!("Limited by the GPU: fewer draw calls (share materials, InstancedMesh), smaller shadow maps, fewer post-processing passes, a lower pixel ratio."),
+            Some("update") => println!("Limited by the game's own systems: the code in src/ is the place to look."),
+            _ => {}
+        }
+        if stats["headless"] == json!(true) {
+            println!("Headless: frame times aren't a player's (draw calls and triangles are). Real frame times come from a window (`z3d run`, then `z3d profile`), which the person sees.");
+        }
+        return Ok(0);
+    } else if passes.is_empty() && stats["headless"] == json!(true) {
         println!();
         println!("No render times: without a window the game draws nothing (except for z3d shot).");
         println!("Profile a game started with `z3d run` to see them.");
