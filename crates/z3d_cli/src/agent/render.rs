@@ -39,9 +39,16 @@ pub fn render(action: Action, json: bool) -> Result<u8> {
     if let Some(path) = changed {
         let settings = result["settings"].as_array().cloned().unwrap_or_default();
         let setting = settings.iter().find(|s| s["path"].as_str() == Some(path));
-        match setting {
-            Some(setting) => println!("{path} = {} ({})", text(&setting["value"]), setting["source"].as_str().unwrap_or("")),
-            None => println!("{path} changed"),
+        // An effect's value: from the effects' list.
+        let effect_value = path.strip_prefix("effect.").and_then(|rest| rest.split_once('.')).and_then(|(name, value)| {
+            let effects = result["effects"].as_array()?;
+            let effect = effects.iter().find(|e| e["name"].as_str() == Some(name))?;
+            effect["values"][value]["value"].as_str().map(str::to_string)
+        });
+        match (setting, effect_value) {
+            (Some(setting), _) => println!("{path} = {} ({})", text(&setting["value"]), setting["source"].as_str().unwrap_or("")),
+            (None, Some(value)) => println!("{path} = {value} (changed while running)"),
+            (None, None) => println!("{path} changed (no effect in the look's effects list uses it now)"),
         }
         return Ok(0);
     }

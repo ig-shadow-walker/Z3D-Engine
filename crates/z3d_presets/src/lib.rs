@@ -1,8 +1,10 @@
 //! Z3D's render presets, on two separate axes that never mix:
 //!
-//! - The **look**, one per game: [`Look::Pixel`] (pixel art), [`Look::Hd2d`] (smooth 2D),
-//!   [`Look::Toon`] (cel-shaded 3D) and [`Look::Realistic`]. Raytracing is a setting apart
-//!   from the look (`raytracing = true` with any look); see [`Look::raytraces`].
+//! - The **look**, one per game (and switchable while it runs): how it's drawn. Four are built
+//!   in ([`Look`]: pixel, hd2d, toon, realistic), and a game can have its own, as files in
+//!   `assets/looks/` (see [`looks`]): render settings, image effects ([`effects`]) and surface
+//!   lighting, with their own shaders ([`shader`]). Raytracing is a setting apart from the look
+//!   (`raytracing = true`); 3D looks with standard lighting draw it (see [`Look::raytraces`]).
 //! - The **budget**, one per platform: [`Level::Mobile`], [`Level::Handheld`],
 //!   [`Level::Desktop`] and [`Level::High`]. It's a ceiling: while the game runs, it picks the
 //!   level within it that holds its frame rate.
@@ -10,7 +12,7 @@
 //! Every quality setting has a name (see [`SETTINGS`]), and presets are only starting values.
 //! The settings in effect come from these layers, each on top of the one before:
 //!
-//! 1. the look's defaults,
+//! 1. the look's values (over its base look's, see [`looks`]),
 //! 2. the look's values for the level the game runs at,
 //! 3. the game's own, for every level (`[render]` in `z3d.toml`),
 //! 4. the game's own for that level (`[render.mobile]` and so on),
@@ -18,7 +20,7 @@
 //!
 //! ```toml
 //! [render]
-//! look = "realistic"
+//! look = "realistic"               # a built-in look, or one in assets/looks/
 //! budgets = { windows = "high" }   # default: phones "mobile", computers "desktop"
 //! bloom = 0                        # changed for every level
 //!
@@ -51,10 +53,17 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer};
 
+pub mod effects;
+pub mod looks;
+pub mod shader;
+
+pub use effects::{EffectSetup, Shading, Stage};
+pub use looks::{LookDef, Looks};
+
 // ---------------------------------------------------------------------------------------
 // Looks, levels, platforms
 
-/// A game's look: how it's drawn, whatever it runs on.
+/// The built-in looks (a game's own are files: see [`looks`]).
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Look {
@@ -86,7 +95,7 @@ impl Look {
         Look::ALL.into_iter().find(|l| l.key() == text)
     }
 
-    /// Whether the look is 2D (its cameras are 2D cameras).
+    /// Whether the look is 2D (a game made with it has 2D cameras).
     pub fn is_2d(self) -> bool {
         matches!(self, Look::Pixel | Look::Hd2d)
     }
@@ -94,7 +103,8 @@ impl Look {
     /// Whether the look draws raytraced lighting when `raytracing = true`. Raytracing is a
     /// setting of its own, allowed with every look; the 2D looks have no 3D lighting to
     /// raytrace, and the toon look shades in its own bands, so they draw without it (the
-    /// game warns once).
+    /// game warns once). A game's own look draws it when it's 3D with standard lighting
+    /// ([`RenderConfig::look_raytraces`]).
     pub fn raytraces(self) -> bool {
         self == Look::Realistic
     }
@@ -204,11 +214,40 @@ pub struct RenderSettings {
     pub target_fps: FrameRate,
     pub vsync: bool,
     pub raytracing: bool,
+    pub canvas: Canvas,
+    pub textures: Textures,
+    /// How meshes are lit: "standard", "toon", "unlit" or a .wgsl file (see [`effects::shading`]).
+    pub shading: String,
+    /// A surface shader file's values (`params.<name>` in it).
+    pub surface: toml::Table,
+    /// The image effects, in the order they run (see [`effects::effects`]).
+    pub effects: Vec<String>,
+    /// Each effect's values, by its name in `effects`.
+    pub effect: BTreeMap<String, toml::Table>,
     pub pixel: Pixel,
-    pub outline: Outline,
     pub toon: Toon,
     pub particles: Particles,
     pub light_2d: Light2d,
+}
+
+/// What the game's cameras draw into (`canvas`).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Canvas {
+    /// The screen, at `render_scale` of its resolution.
+    Screen,
+    /// A small picture, `pixel.width` × `pixel.height`, scaled up by whole pixels (pixel art).
+    Pixel,
+}
+
+/// How textures are sampled (`textures`).
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Textures {
+    /// Blended between texels.
+    Smooth,
+    /// Nearest texel: every texel a sharp square (pixel art).
+    Sharp,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -348,13 +387,6 @@ pub struct Pixel {
 
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Outline {
-    pub width: f32,
-    pub color: [f32; 3],
-}
-
-#[derive(Deserialize, Debug, Clone, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Toon {
     pub bands: u32,
 }
@@ -380,7 +412,7 @@ pub struct Particles {
 }
 
 /// Every setting's name, and what it does.
-pub const SETTINGS: [(&str, &str); 24] = [
+pub const SETTINGS: [(&str, &str); 29] = [
     ("anti_aliasing", "Smoothing of jagged edges: none, fxaa, smaa, taa (temporal), msaa2, msaa4 or msaa8."),
     ("tonemapping", "How bright light is fitted to the screen: none, agx, tony_mc_mapface, aces, reinhard, khronos_neutral or blender_filmic."),
     ("hdr", "Drawing in high dynamic range (needed for bloom)."),
@@ -396,11 +428,16 @@ pub const SETTINGS: [(&str, &str); 24] = [
     ("render_scale", "The share of the screen's resolution the 3D scene is drawn at: a number, or { min, max } for the runtime adjustment to move between."),
     ("target_fps", "The frame rate: \"display\" (the screen's, quality adapting to hold it), \"max\" (as fast as the device can, quality as set) or a number (a cap, quality adapting to hold it)."),
     ("vsync", "Waiting for the screen between frames (no tearing; caps the frame rate at the screen's)."),
-    ("raytracing", "Real-time ray-traced lighting, at the desktop and high levels. Any look may set it; the realistic look draws it. Where the look or the GPU can't, the game warns once and draws without it."),
-    ("pixel.width", "Pixel art: the game's own width in pixels, scaled up by whole pixels."),
-    ("pixel.height", "Pixel art: the game's own height in pixels."),
-    ("outline.width", "Toon: the outlines' width in pixels, 0 for none (outline.color is their colour)."),
-    ("toon.bands", "Toon: how many bands of light and shade (2 to 8)."),
+    ("raytracing", "Real-time ray-traced lighting, at the desktop and high levels. Any look may set it; 3D looks with standard lighting (shading = \"standard\", such as realistic) draw it. Where the look or the GPU can't, the game warns once and draws without it."),
+    ("canvas", "What the cameras draw into: \"screen\" (at render_scale of its resolution) or \"pixel\" (pixel.width × pixel.height, scaled up by whole pixels)."),
+    ("textures", "Texture sampling: \"smooth\" (blended) or \"sharp\" (nearest texel, for pixel art)."),
+    ("shading", "How meshes are lit: \"standard\" (physically based), \"toon\" (bands), \"unlit\", or a .wgsl surface shader in assets/ (its values in surface.<name>)."),
+    ("effects", "The image effects, in the order they run: built-in ones (outline, color_grade, vignette, film_grain, chromatic_aberration, posterize, palette, pixelate, crt, sharpen) or your own; each one's values are effect.<name>.<value>."),
+    ("effect", "Each image effect's values, as effect.<name>.<value> (and kind, shader, stage, enabled); `z3d look effects` lists the built-in ones'."),
+    ("pixel.width", "Pixel art (canvas = \"pixel\"): the game's own width in pixels, scaled up by whole pixels."),
+    ("pixel.height", "Pixel art (canvas = \"pixel\"): the game's own height in pixels."),
+    ("toon.bands", "Toon shading: how many bands of light and shade (2 to 8)."),
+    ("surface", "A surface shader file's values (shading = \"<file>.wgsl\"), as surface.<name>."),
     ("particles.cpu", "The most particles simulated on the CPU at once, across every effect; past it, effects emit fewer."),
     ("particles.gpu", "The most particles computed on the GPU at once (effects with gpu = true)."),
     ("light_2d.resolution", "2D lighting: the light map's share of the picture's resolution (0.125 to 1); lower is softer and cheaper."),
@@ -421,8 +458,13 @@ render_scale = { min = 0.7, max = 1.0 }
 target_fps = "display"
 vsync = true
 raytracing = false
+canvas = "screen"
+textures = "smooth"
+shading = "standard"
+surface = {}
+effects = []
+effect = {}
 pixel = { width = 320, height = 180 }
-outline = { width = 0.0, color = [0.05, 0.05, 0.07] }
 toon = { bands = 3 }
 particles = { cpu = 100000, gpu = 2000000 }
 light_2d = { resolution = 0.5, max_lights = 48 }
@@ -437,80 +479,17 @@ contact = false
 max_lights = 4
 "#;
 
-/// Each look's own defaults, on top of [`BASE`].
-fn look_table(look: Look) -> &'static str {
-    match look {
-        Look::Pixel => {
-            r#"
-anti_aliasing = "none"
-tonemapping = "none"
-hdr = false
-bloom = 0.0
-ambient_occlusion = "off"
-render_scale = 1.0
-shadows = { enabled = false }
-"#
+/// Every look's values for each level, under the look's own: what a level can afford whatever
+/// the look (particles, 2D lights, shadowed lights; phones keep to 60 frames a second, which
+/// saves battery and heat, unless the game asks for the screen's own rate).
+fn base_level_table(level: Level) -> &'static str {
+    match level {
+        Level::Mobile => {
+            "particles = { cpu = 20000, gpu = 300000 }\nlight_2d = { resolution = 0.25, max_lights = 16 }\nshadows = { max_lights = 1 }\ntarget_fps = 60\n"
         }
-        Look::Hd2d => {
-            r#"
-anti_aliasing = "msaa4"
-tonemapping = "none"
-hdr = false
-bloom = 0.0
-ambient_occlusion = "off"
-render_scale = 1.0
-shadows = { enabled = false }
-"#
-        }
-        Look::Toon => {
-            r#"
-anti_aliasing = "fxaa"
-tonemapping = "none"
-hdr = false
-bloom = 0.0
-ambient_occlusion = "off"
-outline = { width = 2.0 }
-shadows = { filtering = "hard" }
-"#
-        }
-        Look::Realistic => "",
-    }
-}
-
-/// A look's values for each level: the 3D looks scale; 2D looks change little.
-fn level_table(look: Look, level: Level) -> &'static str {
-    match (look, level) {
-        (Look::Pixel, _) => "",
-        (Look::Hd2d, Level::Mobile) => "anti_aliasing = \"fxaa\"\n",
-        (Look::Hd2d, _) => "",
-        (Look::Toon, Level::Mobile) => "render_scale = { min = 0.6, max = 1.0 }\nshadows = { map_size = 1024, cascades = 1, distance = 50.0 }\n",
-        (Look::Toon, Level::Handheld) => "render_scale = { min = 0.7, max = 1.0 }\nshadows = { map_size = 1024, cascades = 2, distance = 80.0 }\n",
-        (Look::Toon, Level::Desktop) => "",
-        (Look::Toon, Level::High) => "anti_aliasing = \"msaa4\"\nshadows = { map_size = 4096 }\n",
-        (_, Level::Mobile) => {
-            r#"
-anti_aliasing = "fxaa"
-ambient_occlusion = "off"
-render_scale = { min = 0.5, max = 1.0 }
-shadows = { map_size = 1024, cascades = 1, distance = 50.0, filtering = "hard" }
-"#
-        }
-        (_, Level::Handheld) => {
-            r#"
-anti_aliasing = "smaa"
-ambient_occlusion = "low"
-render_scale = { min = 0.6, max = 1.0 }
-shadows = { map_size = 2048, cascades = 2, distance = 80.0 }
-"#
-        }
-        (_, Level::Desktop) => "",
-        (_, Level::High) => {
-            r#"
-ambient_occlusion = "ultra"
-render_scale = { min = 0.8, max = 1.0 }
-shadows = { map_size = 4096, distance = 250.0, contact = true }
-"#
-        }
+        Level::Handheld => "particles = { cpu = 40000, gpu = 800000 }\nlight_2d = { resolution = 0.35, max_lights = 32 }\nshadows = { max_lights = 2 }\n",
+        Level::Desktop => "",
+        Level::High => "particles = { cpu = 200000, gpu = 5000000 }\nlight_2d = { resolution = 1.0, max_lights = 64 }\nshadows = { max_lights = 8 }\n",
     }
 }
 
@@ -547,9 +526,10 @@ impl fmt::Display for Source {
 }
 
 /// A game's render settings from `z3d.toml`: its look, budgets and its own values.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RenderConfig {
-    pub look: Look,
+    /// The look's name: a built-in look, or a file in `assets/looks/`.
+    pub look: String,
     pub budgets: BTreeMap<Platform, Level>,
     /// The level the game always runs at (`level = "high"`), no higher than the budget; `None`
     /// lets the runtime adjustment pick.
@@ -559,6 +539,15 @@ pub struct RenderConfig {
     pub without_3d: bool,
     game: toml::Table,
     per_level: BTreeMap<Level, toml::Table>,
+    /// The look and the looks it builds on, the first base first. Empty while a game's own
+    /// look file hasn't been read yet (the settings are then the base ones).
+    chain: Vec<LookDef>,
+}
+
+impl Default for RenderConfig {
+    fn default() -> Self {
+        RenderConfig::new(Look::Realistic)
+    }
 }
 
 /// The settings in effect, and where each came from.
@@ -568,6 +557,10 @@ pub struct Resolved {
     pub sources: BTreeMap<String, Source>,
     /// The settings as written in `z3d.toml`, merged.
     pub values: toml::Table,
+    /// The image effects that run, in order.
+    pub effects: Vec<EffectSetup>,
+    /// How meshes are lit.
+    pub shading: Shading,
 }
 
 impl Resolved {
@@ -624,21 +617,37 @@ fn note(path: &str, value: &toml::Value, source: Source, sources: &mut BTreeMap<
 }
 
 impl RenderConfig {
-    /// A look with no settings of the game's own.
+    /// A built-in look with no settings of the game's own.
     pub fn new(look: Look) -> Self {
-        RenderConfig { look, ..Default::default() }
+        RenderConfig {
+            look: look.key().to_string(),
+            budgets: BTreeMap::new(),
+            level: None,
+            without_3d: false,
+            game: toml::Table::new(),
+            per_level: BTreeMap::new(),
+            chain: Looks::presets().chain(look.key()).expect("built-in looks build on built-in ones"),
+        }
     }
 
-    /// Reads `z3d.toml`'s `[render]` table, checking every level's settings.
-    pub fn from_table(table: &toml::Table) -> Result<Self, String> {
-        let mut config = RenderConfig::default();
+    /// Reads `z3d.toml`'s `[render]` table, with the looks the game has, checking every
+    /// level's settings.
+    pub fn from_table(table: &toml::Table, looks: &Looks) -> Result<Self, String> {
+        let mut config = RenderConfig::read(table)?;
+        config.use_looks(looks)?;
+        Ok(config)
+    }
+
+    /// Reads `z3d.toml`'s `[render]` table. A built-in look is checked at every level at once;
+    /// a game's own look once its file is read ([`RenderConfig::use_looks`]).
+    pub fn read(table: &toml::Table) -> Result<Self, String> {
+        let mut config = RenderConfig { chain: Vec::new(), ..RenderConfig::default() };
         for (key, value) in table {
             match key.as_str() {
                 "look" => {
                     let text = value.as_str().ok_or("[render] look is a name, such as \"realistic\"")?;
-                    config.look = Look::parse(text).ok_or_else(|| {
-                        format!("[render] look = \"{text}\" isn't a look; the looks are {}", Look::ALL.map(Look::key).join(", "))
-                    })?;
+                    looks::check_key(text).map_err(|e| format!("[render] look: {e}"))?;
+                    config.look = text.to_string();
                 }
                 "budgets" => {
                     let budgets = value.as_table().ok_or("[render] budgets is a table, such as { windows = \"high\" }")?;
@@ -674,31 +683,80 @@ impl RenderConfig {
                 }
             }
         }
-        if config.without_3d && !config.look.is_2d() {
-            return Err(format!(
-                "[render] 3d = false leaves out 3D drawing, which the {} look needs; 2D games use the \"pixel\" or \"hd2d\" look",
-                config.look.key()
-            ));
-        }
-        for level in Level::ALL {
-            config.resolve(level, &toml::Table::new()).map_err(|e| format!("[render]: {e}"))?;
+        if Look::parse(&config.look).is_some() {
+            config.use_looks(&Looks::presets())?;
         }
         Ok(config)
     }
 
-    /// Whether the game raytraces at any level: `raytracing = true` in `[render]` or one of
-    /// its level tables, with a look that draws it ([`Look::raytraces`]). z3d builds
+    /// Finds the look (and the looks it builds on) among `looks`, and checks the settings at
+    /// every level with it.
+    pub fn use_looks(&mut self, looks: &Looks) -> Result<(), String> {
+        let chain = looks.chain(&self.look).map_err(|e| format!("[render] look = \"{}\": {e}", self.look))?;
+        let mut checked = self.clone();
+        checked.chain = chain;
+        if checked.without_3d && checked.dimensions() == 3 {
+            return Err(format!(
+                "[render] 3d = false leaves out 3D drawing, which the {} look needs; 2D games use a 2D look (\"pixel\", \"hd2d\", or one with dimensions = 2)",
+                self.look
+            ));
+        }
+        for level in Level::ALL {
+            checked.resolve(level, &toml::Table::new()).map_err(|e| format!("[render] with the {} look, at the {} level: {e}", self.look, level.key()))?;
+        }
+        *self = checked;
+        Ok(())
+    }
+
+    /// Switches to another look (from `looks`), keeping the game's own settings. Nothing
+    /// changes when the settings don't work with it.
+    pub fn switch_look(&mut self, key: &str, looks: &Looks) -> Result<(), String> {
+        let mut switched = self.clone();
+        switched.look = key.to_string();
+        switched.use_looks(looks)?;
+        *self = switched;
+        Ok(())
+    }
+
+    /// Whether the look's file has been read (always, for a built-in look).
+    pub fn has_look(&self) -> bool {
+        !self.chain.is_empty()
+    }
+
+    /// The look and the looks it builds on, the first base first.
+    pub fn look_chain(&self) -> &[LookDef] {
+        &self.chain
+    }
+
+    /// The look: its own file's definition, once read.
+    pub fn look_def(&self) -> Option<&LookDef> {
+        self.chain.last()
+    }
+
+    /// 2 for a 2D look, else 3.
+    pub fn dimensions(&self) -> u8 {
+        self.chain.iter().rev().find_map(|l| l.dimensions).unwrap_or(3)
+    }
+
+    /// Whether the game raytraces at any level: `raytracing = true` in `[render]`, one of its
+    /// level tables or the look's file, with a look that draws it ([`Look::raytraces`]). z3d builds
     /// raytracing into the game only then (the engine's `raytraced` feature); where the GPU
     /// can't raytrace, the game draws without it.
     pub fn raytracing(&self) -> bool {
         Level::ALL.into_iter().any(|level| self.resolve(level, &toml::Table::new()).is_ok_and(|r| r.settings.raytracing))
     }
 
-    /// Whether `z3d.toml` turns raytracing on anywhere, whatever the look: when the look
-    /// doesn't draw it, the game says so once.
+    /// Whether `z3d.toml` (or the look's file) turns raytracing on anywhere, whatever the
+    /// look: when the look doesn't draw it, the game says so once.
     pub fn raytracing_asked(&self) -> bool {
         let on = |table: &toml::Table| table.get("raytracing").and_then(toml::Value::as_bool) == Some(true);
-        on(&self.game) || self.per_level.values().any(on)
+        on(&self.game) || self.per_level.values().any(on) || self.chain.iter().any(|l| on(&l.values) || l.per_level.values().any(on))
+    }
+
+    /// Whether the look draws raytraced lighting when it's on: a 3D look with standard
+    /// lighting (built-in: realistic).
+    pub fn look_raytraces(&self) -> bool {
+        self.dimensions() == 3 && self.resolve(Level::High, &toml::Table::new()).is_ok_and(|r| r.settings.shading == "standard")
     }
 
     /// The budget for a platform: the game's, or the platform's default.
@@ -711,19 +769,12 @@ impl RenderConfig {
         let mut sources = BTreeMap::new();
         let mut table = toml::Table::new();
         merge(&mut table, &parse_table(BASE), Source::Look, "", &mut sources);
-        merge(&mut table, &parse_table(look_table(self.look)), Source::Look, "", &mut sources);
-        merge(&mut table, &parse_table(level_table(self.look, level)), Source::Level, "", &mut sources);
-        let particles = match level {
-            Level::Mobile => "particles = { cpu = 20000, gpu = 300000 }\nlight_2d = { resolution = 0.25, max_lights = 16 }\nshadows = { max_lights = 1 }\n",
-            Level::Handheld => "particles = { cpu = 40000, gpu = 800000 }\nlight_2d = { resolution = 0.35, max_lights = 32 }\nshadows = { max_lights = 2 }\n",
-            Level::Desktop => "",
-            Level::High => "particles = { cpu = 200000, gpu = 5000000 }\nlight_2d = { resolution = 1.0, max_lights = 64 }\nshadows = { max_lights = 8 }\n",
-        };
-        merge(&mut table, &parse_table(particles), Source::Level, "", &mut sources);
-        // Phones keep to 60 frames a second, which saves battery and heat; a game asks for
-        // the screen's own rate (120 on many) with target_fps = "display".
-        if level == Level::Mobile {
-            merge(&mut table, &parse_table("target_fps = 60\n"), Source::Level, "", &mut sources);
+        merge(&mut table, &parse_table(base_level_table(level)), Source::Level, "", &mut sources);
+        for look in &self.chain {
+            merge(&mut table, &look.values, Source::Look, "", &mut sources);
+            if let Some(values) = look.per_level.get(&level) {
+                merge(&mut table, values, Source::Level, "", &mut sources);
+            }
         }
         merge(&mut table, &self.game, Source::Game, "", &mut sources);
         // Raytracing is too much for phones and handhelds: `raytracing = true` in [render] is
@@ -736,14 +787,18 @@ impl RenderConfig {
             merge(&mut table, values, Source::GameAtLevel, "", &mut sources);
         }
         merge(&mut table, runtime, Source::Runtime, "", &mut sources);
-        // Raytracing is set apart from the look, but only some looks draw it: on the others it's
-        // off, and the settings say the look turned it off (the game warns once).
-        if !self.look.raytraces() && table.get("raytracing").and_then(toml::Value::as_bool) == Some(true) {
+        // Raytracing is set apart from the look, but only 3D looks with standard lighting draw
+        // it: on the others it's off, and the settings say the look turned it off (the game
+        // warns once).
+        let draws = self.dimensions() == 3 && table.get("shading").and_then(toml::Value::as_str) == Some("standard");
+        if !draws && table.get("raytracing").and_then(toml::Value::as_bool) == Some(true) {
             merge(&mut table, &parse_table("raytracing = false\n"), Source::Look, "", &mut sources);
         }
         let settings: RenderSettings = toml::Value::Table(table.clone()).try_into().map_err(|e: toml::de::Error| clean(e.message()))?;
         check(&settings)?;
-        Ok(Resolved { settings, sources, values: table })
+        let effects = effects::effects(&settings)?;
+        let shading = effects::shading(&settings)?;
+        Ok(Resolved { settings, sources, values: table, effects, shading })
     }
 }
 
@@ -776,9 +831,6 @@ fn check(s: &RenderSettings) -> Result<(), String> {
     }
     if s.pixel.width == 0 || s.pixel.height == 0 {
         return Err("pixel.width and pixel.height are more than 0".into());
-    }
-    if s.outline.width < 0.0 {
-        return Err("outline.width is 0 or more".into());
     }
     if !(0.125..=1.0).contains(&s.light_2d.resolution) {
         return Err(format!("light_2d.resolution is {}; it's from 0.125 to 1", s.light_2d.resolution));
@@ -837,7 +889,7 @@ mod tests {
 
     fn config(text: &str) -> Result<RenderConfig, String> {
         let table: toml::Table = toml::from_str(text).map_err(|e| e.to_string())?;
-        RenderConfig::from_table(table.get("render").and_then(toml::Value::as_table).unwrap_or(&toml::Table::new()))
+        RenderConfig::from_table(table.get("render").and_then(toml::Value::as_table).unwrap_or(&toml::Table::new()), &Looks::presets())
     }
 
     #[test]
@@ -851,7 +903,7 @@ mod tests {
 
     #[test]
     fn frame_rates_and_a_pinned_level() {
-        let read = |text: &str| RenderConfig::from_table(&text.parse().unwrap());
+        let read = |text: &str| RenderConfig::from_table(&text.parse().unwrap(), &Looks::presets());
         let at = |config: &RenderConfig, level| config.resolve(level, &toml::Table::new()).unwrap().settings.target_fps;
         let adaptive = read("look = \"realistic\"").unwrap();
         assert_eq!(adaptive.level, None);
@@ -889,6 +941,19 @@ mod tests {
         assert!(high_only.raytracing() && !high_only.resolve(Level::Desktop, &toml::Table::new()).unwrap().settings.raytracing);
         // The look named after it is gone.
         assert!(config("[render]\nlook = \"raytraced\"\n").unwrap_err().contains("isn't a look"));
+    }
+
+    #[test]
+    fn a_game_look_raytraces_when_it_is_3d_with_standard_lighting() {
+        let mut looks = Looks::presets();
+        looks.add_file("film", "base = \"realistic\"\nraytracing = true\neffects = [\"film_grain\"]").unwrap();
+        looks.add_file("inked", "base = \"realistic\"\nshading = \"toon\"\nraytracing = true").unwrap();
+        let with = |look: &str| RenderConfig::from_table(&format!("look = \"{look}\"").parse().unwrap(), &looks).unwrap();
+        let film = with("film");
+        assert!(film.raytracing() && film.raytracing_asked() && film.look_raytraces(), "the look file turns it on");
+        assert!(!film.resolve(Level::Handheld, &toml::Table::new()).unwrap().settings.raytracing, "desktop and high only");
+        let inked = with("inked");
+        assert!(inked.raytracing_asked() && !inked.look_raytraces() && !inked.raytracing(), "its own lighting doesn't raytrace");
     }
 
     #[test]
@@ -961,6 +1026,55 @@ mod tests {
         assert!(config("[render]\nbudgets = { switch = \"mobile\" }\n").unwrap_err().contains("platform"));
         assert!(config("[render]\nanti_aliasing = \"sharp\"\n").is_err());
         assert_eq!(config("").unwrap(), RenderConfig::default());
+    }
+
+    #[test]
+    fn a_game_look_builds_on_a_built_in_one() {
+        let mut looks = Looks::presets();
+        looks
+            .add_file(
+                "noir",
+                "base = \"toon\"\nbloom = 0.0\neffects = [\"outline\", \"grade\"]\n[effect.grade]\nkind = \"color_grade\"\nsaturation = 0.0\n[mobile]\neffect.grade.enabled = false\ntoon = { bands = 2 }\n",
+            )
+            .unwrap();
+        let game = RenderConfig::from_table(&"look = \"noir\"\n[effect.outline]\nwidth = 4.0".parse().unwrap(), &looks).unwrap();
+        assert_eq!(game.dimensions(), 3, "from toon");
+        let desktop = game.resolve(Level::Desktop, &toml::Table::new()).unwrap();
+        assert_eq!(desktop.shading, Shading::Shader(effects::ShaderSource::Builtin("toon", effects::surface_kind("toon").unwrap().source)));
+        assert_eq!(desktop.effects.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["outline", "grade"]);
+        assert_eq!(desktop.effects[0].stage, Stage::Scene);
+        assert_eq!(desktop.effects[0].values.get("width"), Some(&toml::Value::Float(4.0)), "z3d.toml's value over the look's");
+        assert_eq!(desktop.source("effect.outline.width"), Some(Source::Game));
+        assert_eq!(desktop.settings.anti_aliasing, AntiAliasing::Fxaa, "toon's");
+        let phone = game.resolve(Level::Mobile, &toml::Table::new()).unwrap();
+        assert_eq!(phone.effects.len(), 1, "the grade is off on phones");
+        assert_eq!(phone.settings.toon.bands, 2);
+        assert_eq!(phone.settings.shadows.map_size, 1024, "toon's mobile values");
+
+        // Unknown effects and values are named.
+        let bad = |text: &str| RenderConfig::from_table(&text.parse().unwrap(), &looks).unwrap_err();
+        assert!(bad("effects = [\"bloomy\"]").contains("isn't a built-in effect"));
+        assert!(bad("effects = [\"vignette\"]\neffect.vignette.strenght = 1").contains("takes strength"));
+        assert!(bad("shading = \"cartoon\"").contains("\"toon\""));
+        assert!(bad("look = \"nope\"").contains("assets/looks/nope.look.toml"));
+        assert!(bad("look = \"noir\"\n3d = false").contains("3D"));
+        let own_shader = RenderConfig::from_table(&"effects = [\"ink\"]\neffect.ink = { shader = \"looks/ink.wgsl\", spread = 2 }".parse().unwrap(), &looks).unwrap();
+        let ink = &own_shader.resolve(Level::High, &toml::Table::new()).unwrap().effects[0];
+        assert_eq!((ink.shader.clone(), ink.stage), (effects::ShaderSource::File("looks/ink.wgsl".into()), Stage::Screen));
+    }
+
+    #[test]
+    fn the_built_in_looks_keep_their_old_values() {
+        let at = |look: Look, level| RenderConfig::new(look).resolve(level, &toml::Table::new()).unwrap().settings;
+        let toon = at(Look::Toon, Level::Desktop);
+        assert_eq!((toon.anti_aliasing, toon.hdr, toon.shading.as_str(), toon.effects.clone()), (AntiAliasing::Fxaa, false, "toon", vec!["outline".to_string()]));
+        assert_eq!(at(Look::Toon, Level::High).anti_aliasing, AntiAliasing::Msaa4);
+        let pixel = at(Look::Pixel, Level::Desktop);
+        assert_eq!((pixel.canvas, pixel.textures, pixel.anti_aliasing), (Canvas::Pixel, Textures::Sharp, AntiAliasing::None));
+        assert_eq!(at(Look::Hd2d, Level::Mobile).anti_aliasing, AntiAliasing::Fxaa);
+        assert_eq!(at(Look::Realistic, Level::High).shadows.map_size, 4096, "the realistic look's high values");
+        assert_eq!(at(Look::Realistic, Level::Mobile).target_fps, FrameRate::Fps(60));
+        assert_eq!(RenderConfig::new(Look::Pixel).dimensions(), 2);
     }
 }
 

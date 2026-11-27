@@ -65,11 +65,13 @@ struct Checked {
 fn raytrace_meshes(
     mut commands: Commands,
     support: Res<RaytracingSupport>,
+    presets: Res<super::RenderPresets>,
     meshes_to_add: Query<(Entity, &Mesh3d), (With<MeshMaterial3d<StandardMaterial>>, Without<RaytracingMesh3d>)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut checked: Local<Checked>,
 ) {
-    if !support.0 {
+    // Only while the look raytraces: a game can switch looks.
+    if !support.0 || !presets.settings().raytracing {
         return;
     }
     for (entity, mesh) in &meshes_to_add {

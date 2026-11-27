@@ -111,7 +111,8 @@ pub const FEATURES: [&str; 6] = ["avian3d", "avian2d", "rapier3d", "rapier2d", "
 /// The `z3d_engine` feature for 3D drawing, on unless z3d.toml's [render] says `3d = false`.
 pub const THREE_D: &str = "3d";
 
-/// The `z3d_engine` feature for raytraced lighting (`[render] raytracing = true`).
+/// The `z3d_engine` feature for raytraced lighting (`raytracing = true` in `[render]` or one of the
+/// game's looks).
 pub const RAYTRACED: &str = "raytraced";
 
 /// The `z3d_engine` feature for word lists for line breaks in scripts written without spaces.
@@ -121,14 +122,14 @@ pub const COMPLEX_SCRIPTS: &str = "complex_scripts";
 pub const NAVIGATION: &str = "navigation";
 
 /// The `z3d_engine` features z3d.toml picks: the physics engine's, 3D drawing (unless
-/// `[render] 3d = false`), raytracing when `[render]` turns it on, and word lists for
+/// `[render] 3d = false`), raytracing when `[render]` or one of the game's looks turns it on, and word lists for
 /// `[text] complex_scripts`.
 pub fn wanted_features(settings: &Settings) -> Vec<&'static str> {
     let mut wanted: Vec<&'static str> = settings.physics.as_ref().map(PhysicsSettings::feature).into_iter().collect();
     if settings.render_config().map_or(true, |render| !render.without_3d) {
         wanted.push(THREE_D);
     }
-    if settings.render_config().is_ok_and(|render| render.raytracing()) {
+    if crate::looks::any_raytraces(settings) {
         wanted.push(RAYTRACED);
     }
     if settings.text.as_ref().and_then(|t| t.get("complex_scripts")).and_then(toml::Value::as_bool) == Some(true) {

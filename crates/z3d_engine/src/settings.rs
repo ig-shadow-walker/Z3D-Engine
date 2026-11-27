@@ -24,8 +24,10 @@
 //! length_unit = 1.0                 # game units in a metre (2D games in pixels: about 100)
 //!
 //! [render]                          # the look, budgets and quality (see z3d_presets)
-//! look = "realistic"                # "pixel", "hd2d", "toon" or "realistic"
-//! raytracing = true                 # realistic only: raytraced lighting where the GPU can
+//! look = "realistic"                # "pixel", "hd2d", "toon", "realistic", or the game's own
+//!                                   # (assets/looks/<name>.look.toml)
+//! raytracing = true                 # raytraced lighting where the GPU can (3D looks with
+//!                                   # standard lighting, such as realistic)
 //! budgets = { windows = "high" }    # default: phones "mobile", computers "desktop"
 //! bloom = 0                         # any setting, for every level
 //!
@@ -134,10 +136,11 @@ impl Settings {
     }
 
     /// The game's render settings: its look, budgets and own values (the default look,
-    /// realistic, when `z3d.toml` has no `[render]`).
+    /// realistic, when `z3d.toml` has no `[render]`). A look of the game's own is checked
+    /// once its file is read, when the game runs (`z3d check` checks it before).
     pub fn render(&self) -> Result<z3d_presets::RenderConfig, String> {
         match &self.render {
-            Some(table) => z3d_presets::RenderConfig::from_table(table),
+            Some(table) => z3d_presets::RenderConfig::read(table),
             None => Ok(z3d_presets::RenderConfig::default()),
         }
     }

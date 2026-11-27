@@ -1,6 +1,6 @@
 [package]
 name = "z3d_presets"
-description = "Z3D's render presets: the looks (pixel, hd2d, toon, realistic, with raytracing as a setting), the budgets (mobile, handheld, desktop, high), and how a game's own settings go on top of them. Used by the engine to set up its cameras and by the z3d command to check z3d.toml and show the settings; it doesn't depend on Bevy."
+description = "Z3D's render presets: the looks (four built in, and a game's own look files with their image effects and surface shaders; raytracing is a setting), the budgets (mobile, handheld, desktop, high), and how a game's own settings go on top of them. Used by the engine to set up its cameras and by the z3d command to check z3d.toml, look files and shaders, and show the settings; it doesn't depend on Bevy."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 serde = { workspace = true }
 toml = { workspace = true }
+# Checks look shaders (WGSL) and says where a mistake is: the same naga the engine's GPU
+# code uses, so it adds nothing to games.
+naga = { version = "30", default-features = false, features = ["wgsl-in"] }

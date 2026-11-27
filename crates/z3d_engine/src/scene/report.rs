@@ -84,6 +84,29 @@ fn emit(json: &str) {
     eprintln!("{EVENT_MARKER}{json}");
 }
 
+/// Tells `z3d run --json` (when it asked for events) that a file in assets/ other than a scene
+/// (a look file, a shader) loaded: a `scene_loaded` event, so agents see it worked.
+pub(crate) fn report_file_loaded(file: &str) {
+    if std::env::var_os(EVENTS_VAR).is_some() {
+        emit(&format!("{{\"event\":\"scene_loaded\",\"file\":{}}}", json_string(file)));
+    }
+}
+
+/// Tells `z3d run --json` that a file in assets/ other than a scene has a mistake: a
+/// `scene_error` event with the file, line and column, as for scene files.
+pub(crate) fn report_file_error(file: &str, line: Option<usize>, column: Option<usize>, message: &str) {
+    if std::env::var_os(EVENTS_VAR).is_some() {
+        let number = |n: Option<usize>| n.map_or("null".to_string(), |n| n.to_string());
+        emit(&format!(
+            "{{\"event\":\"scene_error\",\"file\":{},\"line\":{},\"column\":{},\"message\":{},\"help\":null}}",
+            json_string(file),
+            number(line),
+            number(column),
+            json_string(message)
+        ));
+    }
+}
+
 /// Text as a JSON string.
 fn json_string(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);

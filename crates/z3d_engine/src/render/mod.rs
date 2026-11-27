@@ -1,5 +1,6 @@
 //! The game's look and quality on its cameras: the render presets of `z3d.toml`'s `[render]`
-//! (see [`z3d_presets`]) turned into Bevy's camera components and settings.
+//! (see [`z3d_presets`]) turned into Bevy's camera components and settings, the look's image
+//! effects ([`effects`]) and its surface lighting (`surface`).
 //!
 //! [`RenderPresets`] holds the game's settings, the level it runs at, and changes made while
 //! it runs. Change it (from game code, an agent, or a graphics menu) and every camera follows:
@@ -7,6 +8,11 @@
 //! ```ignore
 //! fn softer_shadows(mut presets: ResMut<RenderPresets>) {
 //!     presets.set("shadows.filtering", "soft").unwrap();
+//! }
+//!
+//! fn flashback(mut presets: ResMut<RenderPresets>) {
+//!     // A look of the game's own (assets/looks/memory.look.toml) or a built-in one.
+//!     presets.switch_look("memory");
 //! }
 //! ```
 
@@ -34,19 +40,21 @@ use z3d_presets::{Quality, ShadowFiltering};
 mod adjust;
 mod canvas;
 mod cpu;
-mod outline;
+pub mod effects;
+pub mod looks;
 mod pace;
 #[cfg(feature = "raytraced")]
 mod raytraced;
 #[cfg(feature = "3d")]
-mod toon;
+mod surface;
 pub use adjust::{Adjustment, HoldQuality, level_for};
 pub use cpu::FrameCpu;
 pub use canvas::RenderScale;
-pub use outline::Outline;
+pub use effects::{EffectPass, LookEffects};
+pub use looks::{LookFiles, LookText};
 pub use pace::{DisplayRate, goal as pace_goal};
 #[cfg(feature = "3d")]
-pub use toon::{ToonMaterial, ToonOf, ToonShading};
+pub use surface::{LookMaterial, LookSurface, ShadedOf, SurfaceUniform};
 
 /// The game's render settings, the level it runs at, and changes made while it runs.
 #[derive(Resource, Debug, Clone)]
@@ -58,6 +66,8 @@ pub struct RenderPresets {
     /// Changes made while running, on top of everything else.
     runtime: toml::Table,
     resolved: Resolved,
+    /// A look asked for while running, until its file is read.
+    pending: Option<String>,
 }
 
 impl RenderPresets {
@@ -67,7 +77,7 @@ impl RenderPresets {
         // is measured.
         let level = config.level.map_or(budget, |pinned| pinned.min(budget));
         let resolved = config.resolve(level, &toml::Table::new()).expect("z3d.toml's [render] is checked when it's read");
-        RenderPresets { config, budget, level, runtime: toml::Table::new(), resolved }
+        RenderPresets { config, budget, level, runtime: toml::Table::new(), resolved, pending: None }
     }
 
     /// The level z3d.toml pins the game at (`level = "high"`), if it does.
@@ -75,8 +85,68 @@ impl RenderPresets {
         self.config.level
     }
 
-    pub fn look(&self) -> z3d_presets::Look {
-        self.config.look
+    /// The look's name (`look = "..."`): a built-in look or one of the game's files.
+    pub fn look_name(&self) -> &str {
+        &self.config.look
+    }
+
+    /// What the look is called for people (its file's `name`).
+    pub fn look_title(&self) -> &str {
+        self.config.look_def().map_or(self.config.look.as_str(), |l| l.title())
+    }
+
+    /// The look's definition and the looks it builds on, the first base first (empty until
+    /// a game's own look file is read).
+    pub fn look_chain(&self) -> &[z3d_presets::LookDef] {
+        self.config.look_chain()
+    }
+
+    /// Whether the look's file is read (a built-in look always is).
+    pub fn has_look(&self) -> bool {
+        self.config.has_look()
+    }
+
+    /// 2 for a 2D look, else 3.
+    pub fn dimensions(&self) -> u8 {
+        self.config.dimensions()
+    }
+
+    /// Switches to another look while the game runs: a built-in one, or the game's own
+    /// (`assets/looks/<name>.look.toml`), keeping the game's own settings and changes made
+    /// while running. It happens once the look's file is read (usually the next frame):
+    /// [`RenderPresets::pending_look`] says it's coming. If it can't (no such file, a mistake
+    /// in it), the log says why and the look stays as it was.
+    pub fn switch_look(&mut self, look: &str) {
+        if look == self.config.look && self.pending.is_none() {
+            return;
+        }
+        self.pending = Some(look.to_string());
+    }
+
+    /// The look asked for with [`RenderPresets::switch_look`], until it's in use.
+    pub fn pending_look(&self) -> Option<&str> {
+        self.pending.as_deref()
+    }
+
+    /// Switches to the look asked for, now that its files are read.
+    pub(crate) fn finish_switch(&mut self, looks: &z3d_presets::Looks) -> Result<(), String> {
+        let Some(look) = self.pending.take() else { return Ok(()) };
+        let mut config = self.config.clone();
+        config.switch_look(&look, looks)?;
+        let resolved = config.resolve(self.level, &self.runtime)?;
+        self.config = config;
+        self.resolved = resolved;
+        Ok(())
+    }
+
+    /// The look's files were read (or read again after a change): takes them in.
+    pub(crate) fn use_looks(&mut self, looks: &z3d_presets::Looks) -> Result<(), String> {
+        let mut config = self.config.clone();
+        config.use_looks(looks)?;
+        let resolved = config.resolve(self.level, &self.runtime)?;
+        self.config = config;
+        self.resolved = resolved;
+        Ok(())
     }
 
     pub fn budget(&self) -> Level {
@@ -96,10 +166,10 @@ impl RenderPresets {
         &self.resolved.settings
     }
 
-    /// Whether raytracing is built into the game: z3d.toml turns it on at some level, and the
-    /// game is built with the engine's `raytraced` feature (z3d turns it on from that).
+    /// Whether raytracing is built into the game: the engine's `raytraced` feature, which z3d
+    /// turns on when z3d.toml or one of the game's looks turns raytracing on at some level.
     pub fn raytracing_built(&self) -> bool {
-        cfg!(feature = "raytraced") && self.config.raytracing()
+        cfg!(feature = "raytraced")
     }
 
     /// Changes made while running.
@@ -120,20 +190,26 @@ impl RenderPresets {
     /// Changes one setting (such as `shadows.map_size`) while running, with its value written
     /// as in `z3d.toml`. The change is refused, and nothing changes, if the value doesn't fit.
     pub fn set(&mut self, path: &str, value: &str) -> Result<(), String> {
-        if path == "look" || path == "budgets" {
+        if path == "look" {
+            return Err("the look switches with switch_look (`z3d look use <name>`), not as a setting".into());
+        }
+        if path == "budgets" {
             return Err(format!("`{path}` is set in z3d.toml, not while running"));
         }
         let mut runtime = self.runtime.clone();
         z3d_presets::set_path(&mut runtime, path, z3d_presets::parse_value(value));
         let resolved = self.config.resolve(self.level, &runtime)?;
-        // Raytracing is built in only when z3d.toml turns it on; without that, turning it on
-        // here would show it on while nothing raytraces.
-        if resolved.settings.raytracing && !self.raytracing_built() {
+        // Raytracing is built in only when one of the game's looks or z3d.toml turns it on;
+        // without that, turning it on here would show it on while nothing raytraces.
+        if resolved.settings.raytracing && !self.resolved.settings.raytracing && !self.raytracing_built() {
             return Err("this game is built without raytracing: write raytracing = true in z3d.toml's [render] \
-                        (z3d rebuilds the game with it)"
+                        (or the look's file; z3d rebuilds the game with it)"
                 .into());
         }
-        if !resolved.sources.keys().any(|p| p == path || p.starts_with(&format!("{path}."))) {
+        // An effect's or surface shader's values may not be written anywhere yet (they have
+        // defaults in the shader); a wrong one shows when the shader takes it.
+        let open = path.starts_with("effect.") || path.starts_with("surface.");
+        if !open && !resolved.sources.keys().any(|p| p == path || p.starts_with(&format!("{path}."))) {
             return Err(format!("there's no setting `{path}`"));
         }
         self.runtime = runtime;
@@ -171,38 +247,38 @@ pub struct RenderPresetsPlugin {
 impl Plugin for RenderPresetsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RaytracingSupport>();
-        match self.config.look {
-            #[cfg(feature = "3d")]
-            z3d_presets::Look::Toon => {
-                app.add_plugins(toon::ToonPlugin);
-            }
-            #[cfg(not(feature = "3d"))]
-            z3d_presets::Look::Toon | z3d_presets::Look::Realistic => {
-                warn!("The {} look draws in 3D, which this game is built without ([render] 3d = false in z3d.toml).", self.config.look.key());
-            }
-            _ => {}
+        // Raytracing is a setting any look can turn on; the feature builds it in.
+        #[cfg(feature = "raytraced")]
+        app.add_plugins(raytraced::RaytracedPlugin);
+        #[cfg(not(feature = "raytraced"))]
+        if self.config.has_look() && self.config.resolve(Level::High, &toml::Table::new()).is_ok_and(|r| r.settings.raytracing) {
+            warn!("The {} look raytraces, which needs z3d_engine's `raytraced` feature (z3d turns it on from the game's looks); the game draws without it.", self.config.look);
         }
-        // Raytraced lighting, when z3d.toml's [render] turns raytracing on (at any level) and
-        // the look draws it; a look that doesn't draws without it, and says so.
-        if self.config.raytracing_asked() && !self.config.look.raytraces() {
-            warn!(
-                "raytracing = true, but the {} look doesn't draw raytraced lighting (the realistic look does): \
-                 the game draws without raytracing.",
-                self.config.look.key()
-            );
+        #[cfg(feature = "3d")]
+        app.add_plugins(surface::SurfacePlugin);
+        #[cfg(not(feature = "3d"))]
+        if self.config.has_look() && self.config.dimensions() == 3 {
+            warn!("The {} look draws in 3D, which this game is built without ([render] 3d = false in z3d.toml).", self.config.look);
         }
-        if self.config.raytracing() {
-            #[cfg(feature = "raytraced")]
-            app.add_plugins(raytraced::RaytracedPlugin);
-            #[cfg(not(feature = "raytraced"))]
+        // A look that doesn't draw raytraced lighting (2D, or its own surface lighting) draws
+        // without it, and says so.
+        if self.config.has_look() && self.config.raytracing_asked() && !self.config.look_raytraces() {
             warn!(
-                "z3d.toml turns raytracing on, but the game is built without it (z3d_engine's `raytraced` feature, which z3d \
-                 turns on from z3d.toml); it draws without raytracing."
+                "raytracing = true, but the {} look doesn't draw raytraced lighting (3D looks with standard lighting, such as \
+                 realistic, do): the game draws without raytracing.",
+                self.config.look
             );
         }
         app.insert_resource(RenderPresets::new(self.config.clone()))
-            .add_plugins((canvas::CanvasPlugin, outline::OutlinePlugin, pace::PacePlugin, adjust::AdjustPlugin { enabled: self.adjust }, cpu::CpuTimesPlugin))
-            .add_systems(PostUpdate, (apply_to_cameras, apply_to_window).before(TransformSystems::Propagate));
+            .add_plugins((
+                looks::LookFilesPlugin,
+                canvas::CanvasPlugin,
+                effects::EffectsPlugin,
+                pace::PacePlugin,
+                adjust::AdjustPlugin { enabled: self.adjust },
+                cpu::CpuTimesPlugin,
+            ))
+            .add_systems(PostUpdate, (apply_to_cameras, apply_to_window, keep_texture_sampling).before(TransformSystems::Propagate));
         #[cfg(feature = "3d")]
         app.add_systems(PostUpdate, apply_to_lights.before(TransformSystems::Propagate)).add_systems(
             PostUpdate,
@@ -227,7 +303,7 @@ pub(crate) type GameCamera = (With<Camera>, Without<PresetsOwnCamera>);
 fn apply_to_cameras(
     mut commands: Commands,
     presets: Res<RenderPresets>,
-    cameras: Query<(Entity, Has<Camera3d>, Option<&Projection>), GameCamera>,
+    cameras: Query<(Entity, Has<Camera3d>, Has<effects::EffectsReadDepth>), GameCamera>,
     new_cameras: Query<(), (Added<Camera>, Without<PresetsOwnCamera>)>,
     support: Res<RaytracingSupport>,
     mut warned: Local<HashSet<&'static str>>,
@@ -242,7 +318,7 @@ fn apply_to_cameras(
             warn!("{message}");
         }
     };
-    for (entity, is_3d, projection) in &cameras {
+    for (entity, is_3d, effects_read_depth) in &cameras {
         let mut camera = commands.entity(entity);
         let msaa = match s.anti_aliasing {
             AntiAliasing::Msaa2 => Msaa::Sample2,
@@ -312,13 +388,13 @@ fn apply_to_cameras(
             camera.try_remove::<Bloom>();
         }
 
-        // The rest is 3D: outlines, ambient occlusion, shadows.
+        // The rest is 3D: ambient occlusion, shadows.
         #[cfg(feature = "3d")]
         if is_3d {
-            apply_3d(&mut camera, s, msaa, raytraced, taa, projection, &mut warn_once);
+            apply_3d(&mut camera, s, msaa, raytraced, taa, effects_read_depth, &mut warn_once);
         }
         #[cfg(not(feature = "3d"))]
-        let _ = projection;
+        let _ = effects_read_depth;
     }
 }
 
@@ -330,27 +406,15 @@ fn apply_3d(
     msaa: Msaa,
     raytraced: bool,
     taa: bool,
-    projection: Option<&Projection>,
+    effects_read_depth: bool,
     warn_once: &mut impl FnMut(&'static str, &str),
 ) {
     {
         let is_3d = true;
         #[cfg(feature = "raytraced")]
         raytraced::apply_to_camera(camera, raytraced);
-        let outline = s.outline.width > 0.0;
-        let outline = if outline && msaa != Msaa::Off {
-            warn_once("outline", "outlines don't work with MSAA anti-aliasing; the game draws without them (pick another anti_aliasing to have both).");
-            false
-        } else {
-            outline
-        };
-        if outline {
-            let [r, g, b] = s.outline.color;
-            let perspective = !matches!(projection, Some(Projection::Orthographic(_)));
-            camera.insert((outline::Outline::new(s.outline.width, Color::srgb(r, g, b), perspective), DepthPrepass, NormalPrepass));
-        } else {
-            camera.try_remove::<outline::Outline>();
-        }
+        // Image effects that read depth keep the prepasses (effects.rs puts them on).
+        let outline = effects_read_depth;
         // Raytraced lighting has its own shading of corners and its own shadows.
         let ambient = s.ambient_occlusion != Quality::Off && !raytraced;
         let ambient = if ambient && msaa != Msaa::Off {
@@ -533,6 +597,47 @@ fn apply_to_window(presets: Res<RenderPresets>, mut windows: Query<&mut Window, 
     for mut window in &mut windows {
         if window.present_mode != mode {
             window.present_mode = mode;
+        }
+    }
+}
+
+/// `textures = "sharp"`: images sample the nearest texel (every texel a sharp square, for
+/// pixel art); `"smooth"` gives them back their blending. Only images that use the default
+/// sampling are changed (not ones a game set itself, nor drawing targets).
+fn keep_texture_sampling(
+    presets: Res<RenderPresets>,
+    mut images: ResMut<Assets<Image>>,
+    mut events: MessageReader<AssetEvent<Image>>,
+    mut sharpened: Local<HashSet<AssetId<Image>>>,
+    mut was_sharp: Local<bool>,
+) {
+    use bevy::image::ImageSampler;
+    let sharp = presets.settings().textures == z3d_presets::Textures::Sharp;
+    let mut new: Vec<AssetId<Image>> = events.read().filter_map(|e| if let AssetEvent::Added { id } = e { Some(*id) } else { None }).collect();
+    if sharp != *was_sharp {
+        *was_sharp = sharp;
+        if sharp {
+            new = images.ids().collect();
+        } else {
+            for id in sharpened.drain() {
+                if let Some(mut image) = images.get_mut(id) {
+                    image.sampler = ImageSampler::Default;
+                }
+            }
+            return;
+        }
+    }
+    if !sharp {
+        return;
+    }
+    for id in new {
+        if sharpened.contains(&id) {
+            continue;
+        }
+        let default = images.get(id).is_some_and(|i| matches!(i.sampler, ImageSampler::Default));
+        if default && let Some(mut image) = images.get_mut(id) {
+            image.sampler = ImageSampler::nearest();
+            sharpened.insert(id);
         }
     }
 }

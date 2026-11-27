@@ -250,8 +250,30 @@ fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
                     problems.push(format!("the playtest example {first} isn't valid: {e}"));
                 }
                 let _ = fs::remove_dir_all(&dir);
+            } else if let Some(key) = first.strip_prefix("# assets/looks/").and_then(|f| f.strip_suffix(".look.toml")) {
+                // A look file: valid, and its settings work at every level (on a built-in base).
+                let mut looks = z3d_presets::Looks::presets();
+                let result = looks.add_file(key, text).and_then(|()| {
+                    let base_is_built_in = looks.get(key).and_then(|l| l.base.clone()).is_none_or(|b| looks.get(&b).is_some_and(|l| l.preset));
+                    if !base_is_built_in {
+                        return Ok(());
+                    }
+                    let mut table = toml::Table::new();
+                    table.insert("look".into(), toml::Value::String(key.into()));
+                    z3d_presets::RenderConfig::from_table(&table, &looks).map(|_| ())
+                });
+                if let Err(e) = result {
+                    problems.push(format!("the look file example {first} isn't valid: {e}"));
+                }
             } else if !first.starts_with("# ") {
                 problems.push(format!("a toml block doesn't start with `# <file>` saying which file it is (it starts `{first}`)"));
+            }
+        }
+        "wgsl" => {
+            // A look's shader: an image effect, or surface lighting (`fn shade`).
+            let result = if text.contains("fn shade(") { z3d_presets::shader::check_surface(text) } else { z3d_presets::shader::check_effect(text) };
+            if let Err(e) = result {
+                problems.push(format!("a wgsl example ({first}) doesn't compile: {e}"));
             }
         }
         "bsn" => {

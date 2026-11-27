@@ -97,8 +97,10 @@ fn light(raytracing: bool) -> &'static str {
 fn render_section(look: z3d_presets::Look, raytracing: bool) -> String {
     let mut section = format!(
         "[render]\n\
-         # How the game looks: \"pixel\", \"hd2d\", \"toon\" or \"realistic\". The look sets\n\
-         # every render setting; each platform's budget caps the quality (phones \"mobile\", computers\n\
+         # How the game looks: \"pixel\", \"hd2d\", \"toon\", \"realistic\", or a look of\n\
+         # your own in assets/looks/ (`z3d look new <name> --from toon` makes one: its own settings,\n\
+         # image effects and shaders; `z3d look` lists them). The look sets every render setting;\n\
+         # each platform's budget caps the quality (phones \"mobile\", computers\n\
          # \"desktop\"), and the game lowers it while running when frames are slow. Set a setting\n\
          # here to fix it, such as `render_scale = 0.75` or `shadows = {{ map_size = 4096 }}`; set one\n\
          # for a level only in [render.mobile] and the like. `z3d render` lists every setting.\n\

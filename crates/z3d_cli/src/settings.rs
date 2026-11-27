@@ -34,6 +34,10 @@ pub struct Settings {
     pub navigation: Option<toml::Table>,
     /// How exported games are built.
     pub export: ExportSettings,
+    /// The looks the game can use: the built-in ones and its files in assets/looks/ (not
+    /// in z3d.toml; read with it).
+    #[serde(skip)]
+    pub looks: z3d_presets::Looks,
 }
 
 /// `[export]`: how exported games are built.
@@ -104,7 +108,7 @@ impl Settings {
         let Ok(text) = fs::read_to_string(&path) else {
             return Ok(Settings::default());
         };
-        let settings: Settings = toml::from_str(&text).map_err(|e| {
+        let mut settings: Settings = toml::from_str(&text).map_err(|e| {
             // toml's message starts with the line and column.
             format!("{}: {}", path.display(), e.to_string().trim_end())
         })?;
@@ -121,6 +125,7 @@ impl Settings {
         if let Some(physics) = &settings.physics {
             physics.check().map_err(|e| format!("{}: {e}", path.display()))?;
         }
+        settings.looks = crate::looks::read_looks(&project.dir)?;
         settings.render_config().map_err(|e| format!("{}: {e}", path.display()))?;
         // Checked here so mistakes show in `z3d check`, not only when exporting. The same id
         // is used on every platform, so it must suit Android's stricter rules too.
@@ -139,8 +144,12 @@ impl Settings {
         Ok(settings)
     }
 
-    /// The game's render settings (the default look when there's no `[render]`).
+    /// The game's render settings (the default look when there's no `[render]`), with its
+    /// look found among the built-in ones and its own files.
     pub fn render_config(&self) -> std::result::Result<z3d_presets::RenderConfig, String> {
-        self.render.as_ref().map_or_else(|| Ok(z3d_presets::RenderConfig::default()), z3d_presets::RenderConfig::from_table)
+        match &self.render {
+            Some(table) => z3d_presets::RenderConfig::from_table(table, &self.looks),
+            None => Ok(z3d_presets::RenderConfig::default()),
+        }
     }
 }

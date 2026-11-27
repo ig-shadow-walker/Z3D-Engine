@@ -13,6 +13,7 @@ mod model;
 mod export;
 mod host;
 mod input;
+mod looks;
 mod new;
 mod physics;
 mod release;
@@ -204,6 +205,16 @@ enum Command {
     Physics {
         #[command(subcommand)]
         action: Option<PhysicsCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The game's looks: the built-in ones (pixel, hd2d, toon, realistic) and its
+    /// own, as files in assets/looks/ with their image effects and surface shaders. Make one,
+    /// see its settings, switch the running game to it, and save changes made while it runs.
+    Look {
+        #[command(subcommand)]
+        action: Option<LookCommand>,
         /// Print one JSON object on stdout.
         #[arg(long, global = true)]
         json: bool,
@@ -805,6 +816,54 @@ impl PhysicsFilterArgs {
 }
 
 #[derive(Subcommand)]
+enum LookCommand {
+    /// Every look the game can use, and the one it starts with.
+    List,
+    /// A look's settings at a level (desktop unless --level says), with where each value comes
+    /// from, and its image effects with their values. Default: the look the game starts with.
+    Show {
+        look: Option<String>,
+        #[arg(long, default_value = "desktop")]
+        level: String,
+    },
+    /// Make a look of your own, assets/looks/<name>.look.toml, building on another look.
+    New {
+        /// Its name: lowercase letters, digits, - and _.
+        look: String,
+        /// The look it builds on: a built-in one or one of yours.
+        #[arg(long, default_value = "realistic")]
+        from: String,
+        /// Also make it the look the game starts with (z3d.toml's [render] look).
+        #[arg(long)]
+        start: bool,
+    },
+    /// The built-in image effects and surface lighting styles, with their values, and what a
+    /// shader of your own can use.
+    Effects,
+    /// Make a shader file to start from: an image effect, or surface lighting with --surface
+    /// (or a copy of a built-in one with --from).
+    Shader {
+        /// Where, in assets/: such as looks/mine/ink.wgsl.
+        path: String,
+        #[arg(long)]
+        surface: bool,
+        /// Start from a built-in effect's or style's shader, such as vignette or toon.
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Switch the running game to a look (as RenderPresets::switch_look does).
+    Use {
+        look: String,
+        /// Also make it the look the game starts with (z3d.toml's [render] look).
+        #[arg(long)]
+        start: bool,
+    },
+    /// Write the changes made while the game runs (z3d render set) into a look file: the
+    /// look in use, or the one named.
+    Save { look: Option<String> },
+}
+
+#[derive(Subcommand)]
 enum RenderCommand {
     /// Change a setting while the game runs: `z3d render set shadows.map_size 4096`.
     Set {
@@ -1172,6 +1231,19 @@ fn main() -> ExitCode {
         Command::Shot { out, camera, size, colliders, from, at, json: as_json } => {
             json = as_json;
             agent::shot(out, camera.as_deref(), size, colliders, from.map(|from| (from, at.unwrap_or([0.0; 3]))), as_json)
+        }
+        Command::Look { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None | Some(LookCommand::List) => looks::Action::List,
+                Some(LookCommand::Show { look, level }) => looks::Action::Show { look, level },
+                Some(LookCommand::New { look, from, start }) => looks::Action::New { look, from, start },
+                Some(LookCommand::Effects) => looks::Action::Effects,
+                Some(LookCommand::Shader { path, surface, from }) => looks::Action::Shader { path, surface, from },
+                Some(LookCommand::Use { look, start }) => looks::Action::Use { look, start },
+                Some(LookCommand::Save { look }) => looks::Action::Save { look },
+            };
+            looks::look(action, as_json)
         }
         Command::Render { action, json: as_json } => {
             json = as_json;

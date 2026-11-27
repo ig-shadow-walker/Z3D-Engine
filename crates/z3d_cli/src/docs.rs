@@ -32,7 +32,7 @@ pub const TOPICS: &[Topic] = &[
         name: "physics",
         files: &["crates/z3d_physics/src/lib.rs", "crates/z3d_physics/src/joints.rs", "crates/z3d_physics/src/characters.rs", "crates/z3d_physics/src/mesh.rs"],
     },
-    Topic { name: "presets", files: &["crates/z3d_presets/src/lib.rs"] },
+    Topic { name: "presets", files: &["crates/z3d_presets/src/lib.rs", "crates/z3d_presets/src/looks.rs", "crates/z3d_presets/src/effects.rs", "crates/z3d_presets/src/shader.rs"] },
     Topic { name: "random", files: &["crates/z3d_engine/src/random.rs"] },
     Topic { name: "render", files: &["crates/z3d_engine/src/render"] },
     Topic { name: "safe_area", files: &["crates/z3d_engine/src/safe_area.rs"] },

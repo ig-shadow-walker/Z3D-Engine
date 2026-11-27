@@ -21,6 +21,7 @@ mod report;
 pub mod text;
 
 pub use report::{FileStatus, SceneStatus};
+pub(crate) use report::{report_file_error, report_file_loaded};
 
 pub use reload::FromSceneFile;
 

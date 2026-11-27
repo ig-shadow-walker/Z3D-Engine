@@ -116,11 +116,8 @@ impl PluginGroup for Z3dPlugins {
             // z3d reads game controllers itself (input/) and plays sounds itself (audio/):
             // Bevy's own controller and audio plugins aren't built in.
             .add(input::InputPlugin { config: self.settings.input().unwrap_or_default(), save_to: data::data_dir(&self.settings).map(|d| d.join("input.toml")) });
-        // The look and quality presets; pixel art samples its textures without smoothing.
+        // The look and quality presets (a look's own file is read once the game runs).
         let render = self.settings.render().unwrap_or_default();
-        if render.look == z3d_presets::Look::Pixel {
-            plugins = plugins.set(ImagePlugin::default_nearest());
-        }
         #[cfg(feature = "agent")]
         let adjust = !agent::headless();
         #[cfg(not(feature = "agent"))]

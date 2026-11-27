@@ -1,7 +1,7 @@
 //! Drawing the game at another resolution than the window's: the game's cameras draw into an
 //! image (the canvas), and a camera of z3d's own shows it on the window.
 //!
-//! - **Pixel look:** a small image (`pixel.width` × `pixel.height`), scaled up by the largest
+//! - **Pixel canvas** (`canvas = "pixel"`, the pixel look's): a small image (`pixel.width` × `pixel.height`), scaled up by the largest
 //!   whole number that fits, with nearest-pixel sampling: every game pixel a sharp square.
 //! - **Render scale below 1:** an image a share of the window's size, stretched over it with
 //!   smooth sampling (and sharpening), so the 3D scene costs less to draw.
@@ -64,11 +64,11 @@ impl Plugin for CanvasPlugin {
 }
 
 fn wanted_mode(presets: &RenderPresets, scale: f32) -> Option<Mode> {
-    if presets.look() == z3d_presets::Look::Pixel {
+    if presets.settings().canvas == z3d_presets::Canvas::Pixel {
         let pixel = &presets.settings().pixel;
         return Some(Mode::Pixel(UVec2::new(pixel.width, pixel.height)));
     }
-    (!presets.look().is_2d() && scale < 0.999).then_some(Mode::Scaled(scale))
+    (presets.dimensions() == 3 && scale < 0.999).then_some(Mode::Scaled(scale))
 }
 
 /// The canvas's size: the pixel look's own, or a share of what it's shown on (in pixels).

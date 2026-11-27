@@ -47,6 +47,25 @@ pub fn check(json: bool) -> Result<u8> {
             if missing.is_empty() && !fonts.is_empty() {
                 passed.push(format!("{} font file{} named in [text] exist", fonts.len(), plural(fonts.len())));
             }
+            // The game's own looks and their shaders.
+            let (look_problems, notes, shaders) = crate::looks::check(&project, &settings);
+            let own = settings.looks.iter().filter(|l| !l.preset).count();
+            if look_problems.is_empty() && (own > 0 || shaders > 0) {
+                passed.push(format!("{own} look file{} and {shaders} shader{} are valid", plural(own), plural(shaders)));
+            }
+            for note in notes {
+                if !json {
+                    eprintln!("Note: {note}");
+                }
+            }
+            for p in look_problems {
+                let place = match (p.line, p.column) {
+                    (Some(line), Some(column)) => format!("{}:{line}:{column}", p.file),
+                    (Some(line), None) => format!("{}:{line}", p.file),
+                    _ => p.file.clone(),
+                };
+                problems.push(Problem { text: format!("{place}: {}", p.message), json: json!({ "kind": "look", "file": p.file, "line": p.line, "column": p.column, "message": p.message }) });
+            }
             true
         }
         Err(message) => {
