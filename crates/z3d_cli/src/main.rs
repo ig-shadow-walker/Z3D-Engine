@@ -57,10 +57,14 @@ enum Command {
         #[arg(long, value_enum, default_value = "rapier")]
         physics: physics::Choice,
         /// How the game looks: `pixel` (pixel art), `hd2d` (crisp 2D), `toon` (cel-shaded 3D
-        /// with outlines), `realistic` (the default) or `raytraced` (realistic, with raytraced
-        /// lighting on GPUs that can). Changeable later in z3d.toml's [render].
-        #[arg(long, default_value = "realistic", value_parser = ["pixel", "hd2d", "toon", "realistic", "raytraced"])]
+        /// with outlines) or `realistic` (the default). Changeable later in z3d.toml's [render].
+        #[arg(long, default_value = "realistic", value_parser = ["pixel", "hd2d", "toon", "realistic"])]
         look: String,
+        /// Raytraced lighting, on GPUs that can: writes `raytracing = true` in z3d.toml's
+        /// [render] (with any look; the realistic look draws it) and lights the starter scene
+        /// with a sun.
+        #[arg(long)]
+        raytracing: bool,
     },
     /// Build the game in the current folder with the engine's Rust version, then start it.
     ///
@@ -1128,9 +1132,9 @@ fn main() -> ExitCode {
     let mut json = false;
     let result = match Cli::parse().command {
         Command::Link => link().map(|()| 0),
-        Command::New { path, physics, look } => {
+        Command::New { path, physics, look, raytracing } => {
             let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
-            new_game(&path, physics.engine(), look).map(|()| 0)
+            new_game(&path, physics.engine(), look, raytracing).map(|()| 0)
         }
         Command::Describe { address, all, json: as_json } => {
             json = as_json;
@@ -1495,8 +1499,8 @@ fn link() -> engine::Result<()> {
     Ok(())
 }
 
-fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, look: z3d_presets::Look) -> engine::Result<()> {
-    let created = new::create(path, physics, look)?;
+fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, look: z3d_presets::Look, raytracing: bool) -> engine::Result<()> {
+    let created = new::create(path, physics, look, raytracing)?;
     println!(
         "Created {} at {}",
         created.project.name,
@@ -1510,7 +1514,16 @@ fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, loo
         Some(engine) => println!("Physics: {} (z3d.toml's [physics] picks it).", engine.name()),
         None => println!("No physics engine (add one in z3d.toml's [physics])."),
     }
-    println!("Look: {} (z3d.toml's [render] picks it).", look.key());
+    if raytracing && look.raytraces() {
+        println!("Look: {}, with raytracing where the GPU can (z3d.toml's [render] picks them).", look.key());
+    } else if raytracing {
+        println!(
+            "Look: {}, with raytracing = true; this look doesn't draw raytraced lighting (the realistic look does), so the game draws without it.",
+            look.key()
+        );
+    } else {
+        println!("Look: {} (z3d.toml's [render] picks it).", look.key());
+    }
     println!("Coding agents: AGENTS.md and {} skills (in .agents/skills and .claude/skills).", skills::SKILLS.len());
     if let Some(engine) = physics {
         physics::notices(&physics::PhysicsSettings { engine, ..Default::default() }, false);

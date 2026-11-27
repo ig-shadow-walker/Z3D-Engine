@@ -96,6 +96,12 @@ impl RenderPresets {
         &self.resolved.settings
     }
 
+    /// Whether raytracing is built into the game: z3d.toml turns it on at some level, and the
+    /// game is built with the engine's `raytraced` feature (z3d turns it on from that).
+    pub fn raytracing_built(&self) -> bool {
+        cfg!(feature = "raytraced") && self.config.raytracing()
+    }
+
     /// Changes made while running.
     pub fn runtime_changes(&self) -> &toml::Table {
         &self.runtime
@@ -120,6 +126,13 @@ impl RenderPresets {
         let mut runtime = self.runtime.clone();
         z3d_presets::set_path(&mut runtime, path, z3d_presets::parse_value(value));
         let resolved = self.config.resolve(self.level, &runtime)?;
+        // Raytracing is built in only when z3d.toml turns it on; without that, turning it on
+        // here would show it on while nothing raytraces.
+        if resolved.settings.raytracing && !self.raytracing_built() {
+            return Err("this game is built without raytracing: write raytracing = true in z3d.toml's [render] \
+                        (z3d rebuilds the game with it)"
+                .into());
+        }
         if !resolved.sources.keys().any(|p| p == path || p.starts_with(&format!("{path}."))) {
             return Err(format!("there's no setting `{path}`"));
         }
@@ -167,15 +180,25 @@ impl Plugin for RenderPresetsPlugin {
             z3d_presets::Look::Toon | z3d_presets::Look::Realistic => {
                 warn!("The {} look draws in 3D, which this game is built without ([render] 3d = false in z3d.toml).", self.config.look.key());
             }
-            #[cfg(feature = "raytraced")]
-            z3d_presets::Look::Raytraced => {
-                app.add_plugins(raytraced::RaytracedPlugin);
-            }
-            #[cfg(not(feature = "raytraced"))]
-            z3d_presets::Look::Raytraced => {
-                warn!("The raytraced look needs z3d_engine's `raytraced` feature (z3d turns it on from z3d.toml); the game draws as the realistic look.");
-            }
             _ => {}
+        }
+        // Raytraced lighting, when z3d.toml's [render] turns raytracing on (at any level) and
+        // the look draws it; a look that doesn't draws without it, and says so.
+        if self.config.raytracing_asked() && !self.config.look.raytraces() {
+            warn!(
+                "raytracing = true, but the {} look doesn't draw raytraced lighting (the realistic look does): \
+                 the game draws without raytracing.",
+                self.config.look.key()
+            );
+        }
+        if self.config.raytracing() {
+            #[cfg(feature = "raytraced")]
+            app.add_plugins(raytraced::RaytracedPlugin);
+            #[cfg(not(feature = "raytraced"))]
+            warn!(
+                "z3d.toml turns raytracing on, but the game is built without it (z3d_engine's `raytraced` feature, which z3d \
+                 turns on from z3d.toml); it draws without raytracing."
+            );
         }
         app.insert_resource(RenderPresets::new(self.config.clone()))
             .add_plugins((canvas::CanvasPlugin, outline::OutlinePlugin, pace::PacePlugin, adjust::AdjustPlugin { enabled: self.adjust }, cpu::CpuTimesPlugin))
@@ -190,7 +213,7 @@ impl Plugin for RenderPresetsPlugin {
     }
 }
 
-/// Whether this GPU can raytrace (for the raytraced look; false in games built without it).
+/// Whether this GPU can raytrace (for `raytracing = true`; false in games built without it).
 #[derive(Resource, Default, Debug, Clone, Copy)]
 pub struct RaytracingSupport(pub bool);
 

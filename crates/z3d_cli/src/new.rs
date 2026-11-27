@@ -51,7 +51,7 @@ pub struct Created {
 
 /// Creates a game at `path` (a new folder) and links it to the engine.
 /// The game is named after the folder.
-pub fn create(path: &Path, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look) -> Result<Created> {
+pub fn create(path: &Path, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look, raytracing: bool) -> Result<Created> {
     let name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -72,7 +72,7 @@ pub fn create(path: &Path, physics: Option<crate::physics::PhysicsEngine>, look:
     let dir = path
         .canonicalize()
         .map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
-    if let Err(message) = write_template(&dir, &name, &engine.version, physics, look) {
+    if let Err(message) = write_template(&dir, &name, &engine.version, physics, look, raytracing) {
         // Only remove what this command created.
         let _ = fs::remove_dir_all(&dir);
         return Err(message);
@@ -85,8 +85,8 @@ pub fn create(path: &Path, physics: Option<crate::physics::PhysicsEngine>, look:
 
 /// The starter scene's light: a lamp, or for raytraced lighting (which point lights don't
 /// take part in) a sun.
-fn light(look: z3d_presets::Look) -> &'static str {
-    if look == z3d_presets::Look::Raytraced {
+fn light(raytracing: bool) -> &'static str {
+    if raytracing {
         "DirectionalLight { illuminance: 8000.0 }\n    Transform::from_xyz(4.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y)"
     } else {
         "PointLight { intensity: 2000000.0, shadow_maps_enabled: true }\n    Transform::from_xyz(4.0, 8.0, 4.0)"
@@ -94,10 +94,10 @@ fn light(look: z3d_presets::Look) -> &'static str {
 }
 
 /// z3d.toml's [render] section for a new game.
-fn render_section(look: z3d_presets::Look) -> String {
+fn render_section(look: z3d_presets::Look, raytracing: bool) -> String {
     let mut section = format!(
         "[render]\n\
-         # How the game looks: \"pixel\", \"hd2d\", \"toon\", \"realistic\" or \"raytraced\". The look sets\n\
+         # How the game looks: \"pixel\", \"hd2d\", \"toon\" or \"realistic\". The look sets\n\
          # every render setting; each platform's budget caps the quality (phones \"mobile\", computers\n\
          # \"desktop\"), and the game lowers it while running when frames are slow. Set a setting\n\
          # here to fix it, such as `render_scale = 0.75` or `shadows = {{ map_size = 4096 }}`; set one\n\
@@ -116,10 +116,22 @@ fn render_section(look: z3d_presets::Look) -> String {
              3d = false\n",
         );
     }
-    if look == z3d_presets::Look::Raytraced {
+    if raytracing {
+        section.push_str(if look.raytraces() {
+            "# Raytraced lighting, at the desktop and high levels, on GPUs that can raytrace (elsewhere the\n\
+             # game warns once and draws without it). It comes from suns (DirectionalLight), glowing\n\
+             # surfaces and environment maps; point and spot lights don't take part.\n\
+             raytracing = true\n"
+        } else {
+            "# Raytraced lighting: this look doesn't draw it (the realistic look does), so the game warns\n\
+             # once and draws without it.\n\
+             raytracing = true\n"
+        });
+    } else if look.raytraces() {
         section.push_str(
-            "# Raytraced lighting comes from suns (DirectionalLight), glowing surfaces and environment\n\
-             # maps, at the desktop and high levels, on GPUs that can raytrace; elsewhere it's realistic.\n",
+            "# Raytraced lighting, on GPUs that can raytrace (elsewhere the game warns once and draws\n\
+             # without it): lit by suns, glowing surfaces and environment maps, not point lights.\n\
+             # raytracing = true\n",
         );
     }
     section
@@ -183,7 +195,7 @@ fn without_physics(scene: &str, two_d: bool, look: z3d_presets::Look) -> String 
     out.replace(&resting.0, &resting.1).replace("and a ball dropping onto it", "and a ball beside it")
 }
 
-fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look) -> Result<()> {
+fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<crate::physics::PhysicsEngine>, look: z3d_presets::Look, raytracing: bool) -> Result<()> {
     let two_d = look.is_2d();
     if two_d && let Some(engine @ (crate::physics::PhysicsEngine::Jolt | crate::physics::PhysicsEngine::Physx)) = physics {
         return Err(format!(
@@ -206,8 +218,8 @@ fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<
             .replace("{{crate_name}}", &name.replace('-', "_"))
             .replace("{{engine_version}}", engine_version)
             .replace("{{physics}}", &crate::physics::template_section(physics, two_d.then(|| pixels_per_metre(look))))
-            .replace("{{render}}", render_section(look).trim_end())
-            .replace("{{light}}", light(look));
+            .replace("{{render}}", render_section(look, raytracing).trim_end())
+            .replace("{{light}}", light(raytracing && look.raytraces()));
         if file.path == "Cargo.toml" {
             // The physics engine's feature (and raytracing's), as z3d keeps them in step with
             // z3d.toml.
@@ -216,7 +228,7 @@ fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<
             if !two_d {
                 features.push(crate::physics::THREE_D);
             }
-            if look == z3d_presets::Look::Raytraced {
+            if raytracing && look.raytraces() {
                 features.push(crate::physics::RAYTRACED);
             }
             if let Some(updated) = crate::physics::with_features(&contents, &features)? {

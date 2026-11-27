@@ -1,6 +1,7 @@
-//! The raytraced look: Bevy Solari's raytraced lighting (light bouncing between surfaces, and
-//! soft shadows from every light without shadow maps), on GPUs that can raytrace, at the
-//! desktop and high levels. Elsewhere the game draws as the realistic look.
+//! Raytracing (`raytracing = true` in z3d.toml's [render], realistic look): Bevy Solari's
+//! raytraced lighting (light bouncing between surfaces, and soft shadows from every light
+//! without shadow maps), on GPUs that can raytrace, at the desktop and high levels. Elsewhere
+//! the game draws without it, as the realistic look does.
 //!
 //! Every mesh with a StandardMaterial takes part, its mesh given what raytracing needs (UVs,
 //! tangents, 32-bit indices). Meshes that can't (skinned, or with vertex colours) are drawn but
@@ -28,7 +29,7 @@ impl Plugin for RaytracedPlugin {
         let device = app.get_sub_app(RenderApp).and_then(|render| render.world().get_resource::<RenderDevice>());
         let supported = device.is_some_and(|device| device.features().contains(needs));
         if device.is_some() && !supported {
-            warn!("This GPU can't raytrace, so the raytraced look draws as the realistic one.");
+            warn!("raytracing = true, but this GPU can't raytrace: the game draws without raytracing (as the realistic look does).");
         }
         app.insert_resource(RaytracingSupport(supported));
     }

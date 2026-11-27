@@ -123,13 +123,26 @@ fn picks_the_look() {
     assert!(fs::read_to_string(dir.join("toon-game/z3d.toml")).unwrap().contains(r#"look = "toon""#));
     assert!(fs::read_to_string(dir.join("toon-game/Cargo.toml")).unwrap().contains(r#"features = ["rapier3d", "3d"]"#));
 
-    // Raytracing is built in only for the raytraced look, and its starter scene is lit by a
-    // sun (point lights don't light raytraced scenes).
-    assert!(z3d(&["new", "rt-game", "--look", "raytraced"], &dir).status.success());
+    // Raytracing is one setting of the realistic look: built in only when it's on, and its
+    // starter scene is lit by a sun (point lights don't light raytraced scenes).
+    assert!(z3d(&["new", "rt-game", "--raytracing"], &dir).status.success());
+    let settings = fs::read_to_string(dir.join("rt-game/z3d.toml")).unwrap();
+    assert!(settings.contains("look = \"realistic\"") && settings.contains("\nraytracing = true\n"), "{settings}");
     let manifest = fs::read_to_string(dir.join("rt-game/Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"features = ["rapier3d", "3d", "raytraced"]"#), "{manifest}");
     let scene = fs::read_to_string(dir.join("rt-game/assets/scenes/main.bsn")).unwrap();
     assert!(scene.contains("DirectionalLight") && !scene.contains("PointLight"), "{scene}");
+    // Raytracing is set apart from the look: a toon game takes it too, but the toon look
+    // doesn't draw it, so it isn't built in. The look named after raytracing is gone.
+    assert!(z3d(&["new", "rt-toon", "--look", "toon", "--raytracing"], &dir).status.success());
+    let settings = fs::read_to_string(dir.join("rt-toon/z3d.toml")).unwrap();
+    assert!(settings.contains("look = \"toon\"") && settings.contains("\nraytracing = true\n"), "{settings}");
+    let manifest = fs::read_to_string(dir.join("rt-toon/Cargo.toml")).unwrap();
+    assert!(manifest.contains(r#"features = ["rapier3d", "3d"]"#), "{manifest}");
+    assert!(!z3d(&["new", "rt-old", "--look", "raytraced"], &dir).status.success());
+    // Without it, a realistic game has the line commented out, and isn't built with it.
+    let plain = fs::read_to_string(dir.join("toon-game/z3d.toml")).unwrap();
+    assert!(!plain.contains("raytracing"), "only the realistic look mentions it: {plain}");
 
     // The 2D looks make 2D games: a 2D camera, 2D physics in pixels, spinning in the plane.
     assert!(z3d(&["new", "flat-game", "--look", "hd2d"], &dir).status.success());

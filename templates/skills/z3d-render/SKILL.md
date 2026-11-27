@@ -1,6 +1,6 @@
 ---
 name: z3d-render
-description: How z3d games look and how fast they run - z3d.toml's [render] (the look: pixel, hd2d, toon, realistic, raytraced), quality levels and platform budgets, every render setting (anti-aliasing, shadows, bloom, ambient occlusion, render scale, outlines), target_fps and vsync, the runtime quality adjustment, RenderPresets for graphics menus, and z3d render and z3d profile. Use for graphics quality, art style, shadows, jaggies, frame rate, slow frames or performance on phones.
+description: How z3d games look and how fast they run - z3d.toml's [render] (the look: pixel, hd2d, toon, realistic; raytracing), quality levels and platform budgets, every render setting (anti-aliasing, shadows, bloom, ambient occlusion, render scale, outlines), target_fps and vsync, the runtime quality adjustment, RenderPresets for graphics menus, and z3d render and z3d profile. Use for graphics quality, art style, shadows, jaggies, frame rate, slow frames or performance on phones.
 ---
 
 # Render
@@ -21,9 +21,12 @@ runtime adjustment keeps it at its frame rate by lowering the render scale, then
 
 - Looks: `pixel` (pixel art: drawn at `pixel.width` by `pixel.height`, scaled up by whole
   pixels, nearest-pixel textures), `hd2d` (smooth 2D, MSAA), `toon` (cel-shaded 3D: every
-  `StandardMaterial` drawn in `toon.bands` bands, with outlines), `realistic` (the default:
-  shadows, ambient occlusion, bloom, TAA) and `raytraced` (realistic, with raytraced lighting on
-  GPUs that can, at the desktop and high levels only). The look can't change while running.
+  `StandardMaterial` drawn in `toon.bands` bands, with outlines) and `realistic` (the default:
+  shadows, ambient occlusion, bloom, TAA). The look can't change while running.
+- Raytracing: `raytracing = true` in `[render]` adds raytraced lighting on GPUs that can, at
+  the desktop and high levels; `z3d new --raytracing` writes it. Off by default. It's a setting
+  apart from the look: any look may set it, and the realistic look draws it. Where the look
+  (pixel, hd2d, toon) or the GPU can't, the game warns once and draws without it.
 - `3d = false` (2D games `z3d new` makes have it): 3D drawing (`StandardMaterial`, 3D lights,
   glTF models, the toon look) isn't built into the game, which makes it about 15% smaller. Only
   the pixel and hd2d looks go with it; a scene using a 3D type then fails `z3d check` saying so.
@@ -142,10 +145,16 @@ runtime adjustment keeps it at its frame rate by lowering the render scale, then
 - Changes made with `z3d render set` live until the game stops. A playtest doesn't reset them.
 - A setting written in z3d.toml is fixed: `render_scale = 0.75` stops the adjustment moving the
   scale. Write a range (`render_scale = { min = 0.6, max = 1.0 }`) to keep it adaptive.
-- The raytraced look: z3d turns on the `raytraced` feature (a longer first build). Point lights
-  don't take part (light it with a `DirectionalLight`, emissive materials and environment maps);
-  skinned meshes and meshes with vertex colours cast no raytraced light or shadow; phones and
-  handhelds draw it as realistic.
+- `raytracing = true`: z3d builds raytracing into the game (the `raytraced` feature: a longer
+  first build), which it leaves out while the setting is off. Point lights don't take part
+  (light it with a `DirectionalLight`, emissive materials and environment maps); skinned meshes
+  and meshes with vertex colours cast no raytraced light or shadow. Phones and handhelds draw
+  without it unless `[render.handheld]` (or `[render.mobile]`) says `raytracing = true` too.
+- `raytracing = true` with the pixel, hd2d or toon look: those looks draw their own way, so
+  `z3d render` shows `raytracing false` from "the look", the game warns once, and raytracing
+  isn't built in. Switch the look to realistic to have it.
+- A game built without raytracing can't turn it on while running (`z3d render set raytracing
+  true` changes the setting, not what's built in): write it in z3d.toml, which rebuilds.
 - `z3d new --look pixel` or `hd2d` makes a 2D game (a `Camera2d`, 2D physics); changing the
   look of an existing game doesn't change its scenes or physics.
 - `render_scale` only applies to 3D looks; the pixel look's size is `pixel.width` and `pixel.height`.

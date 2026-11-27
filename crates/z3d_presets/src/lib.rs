@@ -1,7 +1,8 @@
 //! Z3D's render presets, on two separate axes that never mix:
 //!
 //! - The **look**, one per game: [`Look::Pixel`] (pixel art), [`Look::Hd2d`] (smooth 2D),
-//!   [`Look::Toon`] (cel-shaded 3D), [`Look::Realistic`] and [`Look::Raytraced`].
+//!   [`Look::Toon`] (cel-shaded 3D) and [`Look::Realistic`]. Raytracing is a setting apart
+//!   from the look (`raytracing = true` with any look); see [`Look::raytraces`].
 //! - The **budget**, one per platform: [`Level::Mobile`], [`Level::Handheld`],
 //!   [`Level::Desktop`] and [`Level::High`]. It's a ceiling: while the game runs, it picks the
 //!   level within it that holds its frame rate.
@@ -63,15 +64,14 @@ pub enum Look {
     Hd2d,
     /// Cel-shaded 3D: lighting in bands, outlines.
     Toon,
-    /// Physically based 3D: shadows, ambient occlusion, bloom, temporal anti-aliasing.
+    /// Physically based 3D: shadows, ambient occlusion, bloom, temporal anti-aliasing; with
+    /// `raytracing = true`, real-time ray-traced lighting where the GPU can.
     #[default]
     Realistic,
-    /// Realistic, with real-time ray-traced lighting where the GPU can (else realistic).
-    Raytraced,
 }
 
 impl Look {
-    pub const ALL: [Look; 5] = [Look::Pixel, Look::Hd2d, Look::Toon, Look::Realistic, Look::Raytraced];
+    pub const ALL: [Look; 4] = [Look::Pixel, Look::Hd2d, Look::Toon, Look::Realistic];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -79,7 +79,6 @@ impl Look {
             Look::Hd2d => "hd2d",
             Look::Toon => "toon",
             Look::Realistic => "realistic",
-            Look::Raytraced => "raytraced",
         }
     }
 
@@ -90,6 +89,14 @@ impl Look {
     /// Whether the look is 2D (its cameras are 2D cameras).
     pub fn is_2d(self) -> bool {
         matches!(self, Look::Pixel | Look::Hd2d)
+    }
+
+    /// Whether the look draws raytraced lighting when `raytracing = true`. Raytracing is a
+    /// setting of its own, allowed with every look; the 2D looks have no 3D lighting to
+    /// raytrace, and the toon look shades in its own bands, so they draw without it (the
+    /// game warns once).
+    pub fn raytraces(self) -> bool {
+        self == Look::Realistic
     }
 }
 
@@ -389,7 +396,7 @@ pub const SETTINGS: [(&str, &str); 24] = [
     ("render_scale", "The share of the screen's resolution the 3D scene is drawn at: a number, or { min, max } for the runtime adjustment to move between."),
     ("target_fps", "The frame rate: \"display\" (the screen's, quality adapting to hold it), \"max\" (as fast as the device can, quality as set) or a number (a cap, quality adapting to hold it)."),
     ("vsync", "Waiting for the screen between frames (no tearing; caps the frame rate at the screen's)."),
-    ("raytracing", "Real-time ray-traced lighting, where the GPU can."),
+    ("raytracing", "Real-time ray-traced lighting, at the desktop and high levels. Any look may set it; the realistic look draws it. Where the look or the GPU can't, the game warns once and draws without it."),
     ("pixel.width", "Pixel art: the game's own width in pixels, scaled up by whole pixels."),
     ("pixel.height", "Pixel art: the game's own height in pixels."),
     ("outline.width", "Toon: the outlines' width in pixels, 0 for none (outline.color is their colour)."),
@@ -467,7 +474,6 @@ shadows = { filtering = "hard" }
 "#
         }
         Look::Realistic => "",
-        Look::Raytraced => "raytracing = true\n",
     }
 }
 
@@ -680,6 +686,21 @@ impl RenderConfig {
         Ok(config)
     }
 
+    /// Whether the game raytraces at any level: `raytracing = true` in `[render]` or one of
+    /// its level tables, with a look that draws it ([`Look::raytraces`]). z3d builds
+    /// raytracing into the game only then (the engine's `raytraced` feature); where the GPU
+    /// can't raytrace, the game draws without it.
+    pub fn raytracing(&self) -> bool {
+        Level::ALL.into_iter().any(|level| self.resolve(level, &toml::Table::new()).is_ok_and(|r| r.settings.raytracing))
+    }
+
+    /// Whether `z3d.toml` turns raytracing on anywhere, whatever the look: when the look
+    /// doesn't draw it, the game says so once.
+    pub fn raytracing_asked(&self) -> bool {
+        let on = |table: &toml::Table| table.get("raytracing").and_then(toml::Value::as_bool) == Some(true);
+        on(&self.game) || self.per_level.values().any(on)
+    }
+
     /// The budget for a platform: the game's, or the platform's default.
     pub fn budget(&self, platform: Platform) -> Level {
         self.budgets.get(&platform).copied().unwrap_or(platform.default_budget())
@@ -699,21 +720,27 @@ impl RenderConfig {
             Level::High => "particles = { cpu = 200000, gpu = 5000000 }\nlight_2d = { resolution = 1.0, max_lights = 64 }\nshadows = { max_lights = 8 }\n",
         };
         merge(&mut table, &parse_table(particles), Source::Level, "", &mut sources);
-        // Raytracing is too much for phones and handhelds: there the raytraced look is the
-        // realistic one.
-        if self.look == Look::Raytraced && level <= Level::Handheld {
-            merge(&mut table, &parse_table("raytracing = false\n"), Source::Level, "", &mut sources);
-        }
         // Phones keep to 60 frames a second, which saves battery and heat; a game asks for
         // the screen's own rate (120 on many) with target_fps = "display".
         if level == Level::Mobile {
             merge(&mut table, &parse_table("target_fps = 60\n"), Source::Level, "", &mut sources);
         }
         merge(&mut table, &self.game, Source::Game, "", &mut sources);
+        // Raytracing is too much for phones and handhelds: `raytracing = true` in [render] is
+        // for the desktop and high levels. A game that wants it on a handheld too says so in
+        // [render.handheld].
+        if level <= Level::Handheld && table.get("raytracing").and_then(toml::Value::as_bool) == Some(true) {
+            merge(&mut table, &parse_table("raytracing = false\n"), Source::Level, "", &mut sources);
+        }
         if let Some(values) = self.per_level.get(&level) {
             merge(&mut table, values, Source::GameAtLevel, "", &mut sources);
         }
         merge(&mut table, runtime, Source::Runtime, "", &mut sources);
+        // Raytracing is set apart from the look, but only some looks draw it: on the others it's
+        // off, and the settings say the look turned it off (the game warns once).
+        if !self.look.raytraces() && table.get("raytracing").and_then(toml::Value::as_bool) == Some(true) {
+            merge(&mut table, &parse_table("raytracing = false\n"), Source::Look, "", &mut sources);
+        }
         let settings: RenderSettings = toml::Value::Table(table.clone()).try_into().map_err(|e: toml::de::Error| clean(e.message()))?;
         check(&settings)?;
         Ok(Resolved { settings, sources, values: table })
@@ -842,13 +869,50 @@ mod tests {
     }
 
     #[test]
-    fn raytracing_is_for_desktop_and_high() {
-        let raytraced = RenderConfig::new(Look::Raytraced);
+    fn raytracing_is_one_setting_for_desktop_and_high() {
+        // Off unless the game turns it on; then on at the desktop and high levels only.
+        let realistic = RenderConfig::new(Look::Realistic);
+        assert!(!realistic.raytracing());
+        assert!(!realistic.resolve(Level::High, &toml::Table::new()).unwrap().settings.raytracing);
+        let raytraced = config("[render]\nlook = \"realistic\"\nraytracing = true\n").unwrap();
+        assert!(raytraced.raytracing(), "z3d builds raytracing in");
         let at = |level| raytraced.resolve(level, &toml::Table::new()).unwrap();
         assert!(at(Level::Desktop).settings.raytracing && at(Level::High).settings.raytracing);
         assert!(!at(Level::Mobile).settings.raytracing && !at(Level::Handheld).settings.raytracing);
         assert_eq!(at(Level::Handheld).source("raytracing"), Some(Source::Level), "the level turned it off");
-        assert!(!RenderConfig::new(Look::Realistic).resolve(Level::High, &toml::Table::new()).unwrap().settings.raytracing);
+        // Realistic is the default look, so the setting alone is enough.
+        assert!(config("[render]\nraytracing = true\n").unwrap().raytracing());
+        // A game can ask for it on handhelds too, or only at the high level.
+        let handheld = config("[render]\nraytracing = true\n[render.handheld]\nraytracing = true\n").unwrap();
+        assert!(handheld.resolve(Level::Handheld, &toml::Table::new()).unwrap().settings.raytracing);
+        let high_only = config("[render]\n[render.high]\nraytracing = true\n").unwrap();
+        assert!(high_only.raytracing() && !high_only.resolve(Level::Desktop, &toml::Table::new()).unwrap().settings.raytracing);
+        // The look named after it is gone.
+        assert!(config("[render]\nlook = \"raytraced\"\n").unwrap_err().contains("isn't a look"));
+    }
+
+    #[test]
+    fn raytracing_is_set_apart_from_the_look() {
+        // Every look takes raytracing = true or false; looks that don't draw it fall back,
+        // and the settings say the look turned it off.
+        for look in Look::ALL {
+            for on in [true, false] {
+                let config = config(&format!("[render]\nlook = \"{}\"\nraytracing = {on}\n", look.key())).unwrap();
+                assert_eq!(config.raytracing_asked(), on);
+                assert_eq!(config.raytracing(), on && look.raytraces(), "{look:?} {on}");
+                let high = config.resolve(Level::High, &toml::Table::new()).unwrap();
+                assert_eq!(high.settings.raytracing, on && look.raytraces());
+                if on && !look.raytraces() {
+                    assert_eq!(high.source("raytracing"), Some(Source::Look), "the look turned it off");
+                }
+            }
+        }
+        // For one level, or changed while running: the same.
+        assert!(config("[render]\nlook = \"toon\"\n[render.high]\nraytracing = true\n").unwrap().raytracing_asked());
+        let mut on = toml::Table::new();
+        on.insert("raytracing".into(), toml::Value::Boolean(true));
+        assert!(!RenderConfig::new(Look::Toon).resolve(Level::High, &on).unwrap().settings.raytracing);
+        assert!(RenderConfig::new(Look::Realistic).resolve(Level::High, &on).unwrap().settings.raytracing);
     }
 
     #[test]

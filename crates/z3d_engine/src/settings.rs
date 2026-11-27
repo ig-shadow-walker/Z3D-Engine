@@ -24,7 +24,8 @@
 //! length_unit = 1.0                 # game units in a metre (2D games in pixels: about 100)
 //!
 //! [render]                          # the look, budgets and quality (see z3d_presets)
-//! look = "realistic"                # "pixel", "hd2d", "toon", "realistic" or "raytraced"
+//! look = "realistic"                # "pixel", "hd2d", "toon" or "realistic"
+//! raytracing = true                 # realistic only: raytraced lighting where the GPU can
 //! budgets = { windows = "high" }    # default: phones "mobile", computers "desktop"
 //! bloom = 0                         # any setting, for every level
 //!

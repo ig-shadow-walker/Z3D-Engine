@@ -27,8 +27,8 @@ physx = ["z3d_physics/physx"]
 # WorldAssetRoot), the toon look. z3d turns it
 # on unless z3d.toml's [render] says `3d = false` (2D games), which makes those games smaller.
 3d = ["bevy/3d_bevy_render", "bevy/bevy_world_serialization"]
-# Raytraced lighting (Bevy Solari), for the raytraced look. z3d turns it on when z3d.toml's
-# [render] picks that look, so other games don't build it in.
+# Raytraced lighting (Bevy Solari), for `raytracing = true`. z3d turns it on when z3d.toml's
+# [render] turns raytracing on (at any level), so other games don't build it in.
 raytraced = ["3d", "bevy/bevy_solari"]
 # Line breaks between words in scripts written without spaces (Chinese, Japanese, Thai, Khmer,
 # Lao, Burmese), from word lists built into the game (about 3 MB). z3d turns it on when z3d.toml's [text]

@@ -111,7 +111,7 @@ pub const FEATURES: [&str; 6] = ["avian3d", "avian2d", "rapier3d", "rapier2d", "
 /// The `z3d_engine` feature for 3D drawing, on unless z3d.toml's [render] says `3d = false`.
 pub const THREE_D: &str = "3d";
 
-/// The `z3d_engine` feature for the raytraced look's lighting.
+/// The `z3d_engine` feature for raytraced lighting (`[render] raytracing = true`).
 pub const RAYTRACED: &str = "raytraced";
 
 /// The `z3d_engine` feature for word lists for line breaks in scripts written without spaces.
@@ -121,14 +121,14 @@ pub const COMPLEX_SCRIPTS: &str = "complex_scripts";
 pub const NAVIGATION: &str = "navigation";
 
 /// The `z3d_engine` features z3d.toml picks: the physics engine's, 3D drawing (unless
-/// `[render] 3d = false`), raytracing for the raytraced look, and word lists for
+/// `[render] 3d = false`), raytracing when `[render]` turns it on, and word lists for
 /// `[text] complex_scripts`.
 pub fn wanted_features(settings: &Settings) -> Vec<&'static str> {
     let mut wanted: Vec<&'static str> = settings.physics.as_ref().map(PhysicsSettings::feature).into_iter().collect();
     if settings.render_config().map_or(true, |render| !render.without_3d) {
         wanted.push(THREE_D);
     }
-    if settings.render_config().is_ok_and(|render| render.look == z3d_presets::Look::Raytraced) {
+    if settings.render_config().is_ok_and(|render| render.raytracing()) {
         wanted.push(RAYTRACED);
     }
     if settings.text.as_ref().and_then(|t| t.get("complex_scripts")).and_then(toml::Value::as_bool) == Some(true) {
@@ -339,7 +339,7 @@ pub fn setup_source(physics_engine: PhysicsEngine, json: bool) -> Result<u8> {
 }
 
 /// Makes the game's Cargo.toml turn on the physics engine z3d.toml picks (and no other), and
-/// raytracing when its look is raytraced. Returns whether it changed the file. Prints the
+/// raytracing when `[render]` turns it on. Returns whether it changed the file. Prints the
 /// PhysX notice when the game switched to PhysX.
 pub fn sync_cargo_features(project: &Project, settings: &Settings, json: bool) -> Result<bool> {
     let path = project.dir.join("Cargo.toml");
