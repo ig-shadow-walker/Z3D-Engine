@@ -299,6 +299,93 @@ fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
     }
 }
 
+/// Checks a skill's text (SKILL.md's body or a reference file): its commands, `z3d docs`
+/// topics, type names and example blocks.
+fn check_body(body: &str, types: &HashSet<String>, topics: &[crate::docs::TopicDocs], z3d_items: &[&crate::docs::Item], problems: &mut Vec<String>) {
+    let (spans, blocks) = markdown_parts(body);
+    for span in &spans {
+        let span = span.trim();
+        if span.starts_with("z3d ") {
+            if let Some(problem) = check_command(span) {
+                problems.push(problem);
+            }
+            // `z3d docs <topic> [<Item>]`.
+            let words = shell_words(span);
+            if words.get(1).map(String::as_str) == Some("docs") {
+                if let Some(topic) = words.get(2).filter(|w| !w.contains('<')) {
+                    let item = words.get(3).filter(|w| !w.contains('<'));
+                    match crate::docs::topic(topic) {
+                        Some(t) => {
+                            if let Some(item) = item {
+                                let docs = topics.iter().find(|d| d.topic == t.name).unwrap();
+                                if !docs.items.iter().any(|i| &i.name == item) {
+                                    problems.push(format!("`{span}`: the {topic} topic has no item {item}"));
+                                }
+                            }
+                        }
+                        None if item.is_none() => {
+                            if !z3d_items.iter().any(|i| &i.name == topic) {
+                                problems.push(format!("`{span}`: no topic or item is called {topic}"));
+                            }
+                        }
+                        None => problems.push(format!("`{span}`: there's no topic {topic}")),
+                    }
+                }
+            }
+            continue;
+        }
+        // File names (`Cargo.toml`, `Fox.glb`) aren't types.
+        if span.rsplit_once('.').is_some_and(|(_, ext)| ["toml", "rs", "md", "bsn", "json", "png", "glb", "gltf", "ogg", "wav", "mp3", "ttf", "otf", "lock"].contains(&ext)) {
+            continue;
+        }
+        // A type, or a type's field or variant: `Light2d`, `Light2d.radius`, `Visibility::Hidden`.
+        let first = span.split(['.', ':', '<', '(', ' ', '{']).next().unwrap_or("");
+        let looks_like_type = first.len() > 1
+            && first.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && first.chars().all(|c| c.is_ascii_alphanumeric())
+            && first.chars().any(|c| c.is_ascii_lowercase());
+        if !looks_like_type || NOT_TYPES.contains(&first) {
+            continue;
+        }
+        if !types.contains(first) {
+            problems.push(format!("`{span}`: there's no type {first} in the engine or Bevy"));
+            continue;
+        }
+        // Fields and variants of z3d's own types.
+        let rest = &span[first.len()..];
+        let member = if let Some(field) = rest.strip_prefix('.') {
+            Some((field.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), false))
+        } else if let Some(variant) = rest.strip_prefix("::") {
+            Some((variant.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), true))
+        } else {
+            None
+        };
+        let Some((member, is_path)) = member else { continue };
+        if member.is_empty() || (is_path && member.chars().next().is_some_and(|c| c.is_lowercase())) {
+            // `Type::new(...)`: a function; methods aren't checked.
+            continue;
+        }
+        let owners: Vec<&&crate::docs::Item> = z3d_items.iter().filter(|i| i.name == first).collect();
+        if owners.is_empty() {
+            continue;
+        }
+        let found = owners.iter().any(|item| {
+            item.members.iter().any(|m| {
+                let sig = m.signature.trim_start_matches("pub ");
+                let name: String = sig.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+                name == member
+            }) || item.signature.contains(&format!("({member}")) // tuple newtypes: `.0`
+                || member.chars().all(|c| c.is_ascii_digit())
+        });
+        if !found {
+            problems.push(format!("`{span}`: {first} has no {} {member}", if is_path { "variant" } else { "field" }));
+        }
+    }
+    for (language, text) in &blocks {
+        check_block(language, text, problems);
+    }
+}
+
 #[test]
 fn skills_match_the_engine() {
     let root = repo_root();
@@ -331,87 +418,26 @@ fn skills_match_the_engine() {
             problems.push("the frontmatter can't have `metadata`: z3d adds it".into());
         }
 
-        let (spans, blocks) = markdown_parts(body);
-        for span in &spans {
-            let span = span.trim();
-            if span.starts_with("z3d ") {
-                if let Some(problem) = check_command(span) {
-                    problems.push(problem);
-                }
-                // `z3d docs <topic> [<Item>]`.
-                let words = shell_words(span);
-                if words.get(1).map(String::as_str) == Some("docs") {
-                    if let Some(topic) = words.get(2).filter(|w| !w.contains('<')) {
-                        let item = words.get(3).filter(|w| !w.contains('<'));
-                        match crate::docs::topic(topic) {
-                            Some(t) => {
-                                if let Some(item) = item {
-                                    let docs = topics.iter().find(|d| d.topic == t.name).unwrap();
-                                    if !docs.items.iter().any(|i| &i.name == item) {
-                                        problems.push(format!("`{span}`: the {topic} topic has no item {item}"));
-                                    }
-                                }
-                            }
-                            None if item.is_none() => {
-                                if !z3d_items.iter().any(|i| &i.name == topic) {
-                                    problems.push(format!("`{span}`: no topic or item is called {topic}"));
-                                }
-                            }
-                            None => problems.push(format!("`{span}`: there's no topic {topic}")),
-                        }
-                    }
-                }
-                continue;
-            }
-            // File names (`Cargo.toml`, `Fox.glb`) aren't types.
-            if span.rsplit_once('.').is_some_and(|(_, ext)| ["toml", "rs", "md", "bsn", "json", "png", "glb", "gltf", "ogg", "wav", "mp3", "ttf", "otf", "lock"].contains(&ext)) {
-                continue;
-            }
-            // A type, or a type's field or variant: `Light2d`, `Light2d.radius`, `Visibility::Hidden`.
-            let first = span.split(['.', ':', '<', '(', ' ', '{']).next().unwrap_or("");
-            let looks_like_type = first.len() > 1
-                && first.chars().next().is_some_and(|c| c.is_ascii_uppercase())
-                && first.chars().all(|c| c.is_ascii_alphanumeric())
-                && first.chars().any(|c| c.is_ascii_lowercase());
-            if !looks_like_type || NOT_TYPES.contains(&first) {
-                continue;
-            }
-            if !types.contains(first) {
-                problems.push(format!("`{span}`: there's no type {first} in the engine or Bevy"));
-                continue;
-            }
-            // Fields and variants of z3d's own types.
-            let rest = &span[first.len()..];
-            let member = if let Some(field) = rest.strip_prefix('.') {
-                Some((field.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), false))
-            } else if let Some(variant) = rest.strip_prefix("::") {
-                Some((variant.split(|c: char| !(c.is_alphanumeric() || c == '_')).next().unwrap_or(""), true))
-            } else {
-                None
-            };
-            let Some((member, is_path)) = member else { continue };
-            if member.is_empty() || (is_path && member.chars().next().is_some_and(|c| c.is_lowercase())) {
-                // `Type::new(...)`: a function; methods aren't checked.
-                continue;
-            }
-            let owners: Vec<&&crate::docs::Item> = z3d_items.iter().filter(|i| i.name == first).collect();
-            if owners.is_empty() {
-                continue;
-            }
-            let found = owners.iter().any(|item| {
-                item.members.iter().any(|m| {
-                    let sig = m.signature.trim_start_matches("pub ");
-                    let name: String = sig.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                    name == member
-                }) || item.signature.contains(&format!("({member}")) // tuple newtypes: `.0`
-                    || member.chars().all(|c| c.is_ascii_digit())
-            });
-            if !found {
-                problems.push(format!("`{span}`: {first} has no {} {member}", if is_path { "variant" } else { "field" }));
-            }
+        check_body(body, &types, &topics, &z3d_items, &mut problems);
+
+        // Its reference files: each one on disk is listed (and the other way round), the
+        // SKILL.md says when to read it, and its text passes the same checks.
+        let folder = root.join("templates/skills").join(skill.name).join("references");
+        let on_disk: HashSet<String> = fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
+        let listed: HashSet<String> = skill.references.iter().map(|r| r.name.to_string()).collect();
+        if on_disk != listed {
+            problems.push(format!("references/ has {on_disk:?} but skills::SKILLS lists {listed:?}"));
         }
-        for (language, text) in &blocks {
-            check_block(language, text, &mut problems);
+        for reference in skill.references {
+            if !body.contains(&format!("references/{}", reference.name)) {
+                problems.push(format!("SKILL.md never points to references/{} (say when to read it)", reference.name));
+            }
+            if reference.source.starts_with("---") {
+                problems.push(format!("references/{} can't have frontmatter", reference.name));
+            }
+            let mut found = Vec::new();
+            check_body(reference.source, &types, &topics, &z3d_items, &mut found);
+            problems.extend(found.into_iter().map(|p| format!("references/{}: {p}", reference.name)));
         }
         all_problems.extend(problems.into_iter().map(|p| format!("{}: {p}", skill.name)));
     }

@@ -169,7 +169,9 @@ enum Command {
         json: bool,
     },
     /// Take a picture of the running game: what its cameras see, saved as a PNG. Works with
-    /// or without a window. Prints the file's path.
+    /// or without a window. Prints the file's path, and measures the picture: colour
+    /// variety, the share in its main colour, edges and contrast (low numbers point at flat,
+    /// empty or murky scenes; with --json, under `measures`).
     Shot {
         /// Where to save it (default: .z3d/shots/ in the game's folder).
         #[arg(long, short)]

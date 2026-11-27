@@ -1,5 +1,6 @@
 //! The instructions z3d gives coding agents in every game: `AGENTS.md`'s z3d part, and one
-//! skill per area (open Agent Skills format: a folder with a `SKILL.md`).
+//! skill per area (open Agent Skills format: a folder with a `SKILL.md`, and the longer
+//! guides it points to in `references/`, which an agent reads only when it needs them).
 //!
 //! Where each agent finds them:
 //! - `AGENTS.md`: Codex; Claude Code (when the game has no `CLAUDE.md`); Gemini CLI through
@@ -18,19 +19,35 @@ use sha2::{Digest, Sha256};
 
 use crate::engine::Result;
 
-/// One skill: its name (its folder's) and its SKILL.md as written in the engine.
+/// One skill: its name (its folder's), its SKILL.md and its reference files as written in
+/// the engine.
 pub struct Skill {
+    pub name: &'static str,
+    pub source: &'static str,
+    pub references: &'static [Reference],
+}
+
+/// A longer guide a skill points to: `references/<name>` in its folder.
+pub struct Reference {
     pub name: &'static str,
     pub source: &'static str,
 }
 
 macro_rules! skills {
-    ($($name:literal),* $(,)?) => {
-        &[$(Skill { name: $name, source: include_str!(concat!("../../../templates/skills/", $name, "/SKILL.md")) }),*]
+    ($($name:literal $([$($reference:literal),* $(,)?])?),* $(,)?) => {
+        &[$(Skill {
+            name: $name,
+            source: include_str!(concat!("../../../templates/skills/", $name, "/SKILL.md")),
+            references: &[$($(Reference {
+                name: $reference,
+                source: include_str!(concat!("../../../templates/skills/", $name, "/references/", $reference)),
+            }),*)?],
+        }),*]
     };
 }
 
-/// Every skill, in the order AGENTS.md lists them.
+/// Every skill, in the order AGENTS.md lists them: the engine's areas, then the families of
+/// game-making craft (`z3d-aaa-*`: 3D games at a premium bar).
 pub const SKILLS: &[Skill] = skills![
     "z3d-project",
     "z3d-scenes",
@@ -47,7 +64,23 @@ pub const SKILLS: &[Skill] = skills![
     "z3d-navigation",
     "z3d-lighting-2d",
     "z3d-export",
+    "z3d-aaa-director" ["progress-notes.md", "license.md"],
+    "z3d-aaa-design" ["game-feel.md", "genre-design.md"],
+    "z3d-aaa-art" ["authoring-recipes.md", "technical-art.md", "scorecard.md"],
+    "z3d-aaa-vfx" ["vfx-recipes.md"],
+    "z3d-aaa-ui" ["ui-patterns.md"],
+    "z3d-aaa-qa" ["evidence.md"],
+    "z3d-aaa-debug",
 ];
+
+/// The files z3d writes for a skill, relative to its folder: SKILL.md, then its references.
+pub fn skill_files(skill: &Skill) -> Vec<(String, String)> {
+    let mut files = vec![("SKILL.md".to_string(), skill_file(skill))];
+    for reference in skill.references {
+        files.push((format!("references/{}", reference.name), reference_file(reference)));
+    }
+    files
+}
 
 /// The folders agents read skills from, in a game.
 pub const SKILL_FOLDERS: &[&str] = &[".agents/skills", ".claude/skills"];
@@ -72,6 +105,14 @@ pub fn skill_file(skill: &Skill) -> String {
     let unsigned = format!("---\n{front}\nmetadata:\n  z3d-version: \"{}\"\n  z3d-hash: \"\"\n---\n{body}", version());
     let hash = short_hash(&unsigned);
     unsigned.replace("  z3d-hash: \"\"", &format!("  z3d-hash: \"{hash}\""))
+}
+
+/// A reference file as z3d writes it: a first line with the z3d version and a hash of the
+/// rest, so an edit shows (reference files have no frontmatter).
+pub fn reference_file(reference: &Reference) -> String {
+    let unsigned = format!("<!-- z3d-version: \"{}\" z3d-hash: \"\" -->\n{}", version(), reference.source);
+    let hash = short_hash(&unsigned);
+    unsigned.replacen("z3d-hash: \"\"", &format!("z3d-hash: \"{hash}\""), 1)
 }
 
 /// A SKILL.md's frontmatter (without the `---` lines) and the rest.
@@ -104,9 +145,9 @@ fn recorded(text: &str, field: &str) -> Option<(String, bool)> {
     Some((hash, matches))
 }
 
-fn skill_state(path: &Path, skill: &Skill) -> State {
+fn file_state(path: &Path, expected: &str) -> State {
     let Ok(text) = fs::read_to_string(path) else { return State::Missing };
-    if text == skill_file(skill) {
+    if text == expected {
         return State::Current;
     }
     match recorded(&text, "z3d-hash: \"") {
@@ -120,8 +161,11 @@ fn agents_block() -> String {
     let start = AGENTS_TEMPLATE.find(START).expect("the template has a start marker");
     let end = AGENTS_TEMPLATE.find(END).expect("the template has an end marker") + END.len();
     let block = &AGENTS_TEMPLATE[start..end];
-    let names: Vec<String> = SKILLS.iter().map(|s| format!("`{}`", s.name)).collect();
-    let block = block.replace("{{skills}}", &names.join(", "));
+    let list = |aaa: bool| -> String {
+        let names: Vec<String> = SKILLS.iter().filter(|s| s.name.starts_with("z3d-aaa-") == aaa).map(|s| format!("`{}`", s.name)).collect();
+        names.join(", ")
+    };
+    let block = block.replace("{{skills}}", &list(false)).replace("{{aaa_skills}}", &list(true));
     // The start marker records the version and a hash of the block.
     let first_line_end = block.find('\n').unwrap_or(block.len());
     let unsigned = format!("<!-- z3d:start {} hash: -->{}", version(), &block[first_line_end..]);
@@ -193,7 +237,9 @@ pub fn write_new(dir: &Path, display_name: &str) -> Result<()> {
     }
     for folder in SKILL_FOLDERS {
         for skill in SKILLS {
-            write(&dir.join(folder).join(skill.name).join("SKILL.md"), &skill_file(skill))?;
+            for (file, contents) in skill_files(skill) {
+                write(&dir.join(folder).join(skill.name).join(file), &contents)?;
+            }
         }
     }
     Ok(())
@@ -218,15 +264,30 @@ pub struct Entry {
     pub action: Option<&'static str>,
 }
 
-/// z3d skills that a game has but this z3d no longer ships (from an older z3d).
+/// z3d skills that a game has but this z3d no longer ships (from an older z3d), and reference
+/// files of a skill it ships that it no longer has. Only files z3d wrote (with its hash).
 fn retired(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for folder in SKILL_FOLDERS {
         let Ok(entries) = fs::read_dir(dir.join(folder)) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if name.starts_with("z3d-") && !SKILLS.iter().any(|s| s.name == name) && entry.path().join("SKILL.md").is_file() {
-                found.push(entry.path());
+            if !name.starts_with("z3d-") {
+                continue;
+            }
+            match SKILLS.iter().find(|s| s.name == name) {
+                None if entry.path().join("SKILL.md").is_file() => found.push(entry.path()),
+                None => {}
+                Some(skill) => {
+                    let Ok(files) = fs::read_dir(entry.path().join("references")) else { continue };
+                    for file in files.flatten() {
+                        let file_name = file.file_name().to_string_lossy().to_string();
+                        let written_by_z3d = fs::read_to_string(file.path()).is_ok_and(|t| t.starts_with("<!-- z3d-version:"));
+                        if written_by_z3d && !skill.references.iter().any(|r| r.name == file_name) {
+                            found.push(file.path());
+                        }
+                    }
+                }
             }
         }
     }
@@ -302,28 +363,31 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
 
     for folder in SKILL_FOLDERS {
         for skill in SKILLS {
-            let path = dir.join(folder).join(skill.name).join("SKILL.md");
-            let state = skill_state(&path, skill);
-            let mut action = None;
-            if update {
-                action = Some(match state {
-                    State::Current => "unchanged",
-                    State::Edited if !force => {
-                        kept += 1;
-                        "kept"
-                    }
-                    _ => {
-                        write(&path, &skill_file(skill))?;
-                        changed += 1;
-                        "written"
-                    }
-                });
+            for (file, contents) in skill_files(skill) {
+                let path = dir.join(folder).join(skill.name).join(&file);
+                let state = file_state(&path, &contents);
+                let mut action = None;
+                if update {
+                    action = Some(match state {
+                        State::Current => "unchanged",
+                        State::Edited if !force => {
+                            kept += 1;
+                            "kept"
+                        }
+                        _ => {
+                            write(&path, &contents)?;
+                            changed += 1;
+                            "written"
+                        }
+                    });
+                }
+                entries.push(Entry { path: format!("{folder}/{}/{file}", skill.name), state, action });
             }
-            entries.push(Entry { path: format!("{folder}/{}/SKILL.md", skill.name), state, action });
         }
     }
     for path in retired(dir) {
-        let file = path.join("SKILL.md");
+        // A whole skill (a folder), or one reference file.
+        let file = if path.is_dir() { path.join("SKILL.md") } else { path.clone() };
         let text = fs::read_to_string(&file).unwrap_or_default();
         let edited = !matches!(recorded(&text, "z3d-hash: \""), Some((_, true)));
         let state = if edited { State::Edited } else { State::Older };
@@ -333,7 +397,8 @@ pub fn command(update: bool, force: bool, json: bool) -> Result<u8> {
                 kept += 1;
                 action = Some("kept");
             } else {
-                fs::remove_dir_all(&path).map_err(|e| format!("Couldn't remove {}: {e}", path.display()))?;
+                let removed = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+                removed.map_err(|e| format!("Couldn't remove {}: {e}", path.display()))?;
                 changed += 1;
                 action = Some("removed");
             }
@@ -389,16 +454,30 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("z3d-skills-test-{}", std::process::id()));
         let path = dir.join("SKILL.md");
         write(&path, &file).unwrap();
-        assert_eq!(skill_state(&path, skill), State::Current);
+        assert_eq!(file_state(&path, &file), State::Current);
         write(&path, &file.replace(skill.name, "z3d-other")).unwrap();
-        assert_eq!(skill_state(&path, skill), State::Edited);
+        assert_eq!(file_state(&path, &file), State::Edited);
         // From another version: re-signed with the same scheme.
         let older = file.replace(&format!("z3d-version: \"{}\"", version()), "z3d-version: \"0.0.1\"");
         let (_, _) = recorded(&older, "z3d-hash: \"").unwrap();
         let unsigned = older.replacen(&format!("z3d-hash: \"{}", recorded(&older, "z3d-hash: \"").unwrap().0), "z3d-hash: \"", 1);
         let resigned = unsigned.replacen("z3d-hash: \"", &format!("z3d-hash: \"{}", short_hash(&unsigned)), 1);
         write(&path, &resigned).unwrap();
-        assert_eq!(skill_state(&path, skill), State::Older);
+        assert_eq!(file_state(&path, &file), State::Older);
+
+        // A reference file: signed on its first line.
+        let reference = SKILLS.iter().flat_map(|s| s.references).next().expect("a skill has reference files");
+        let text = reference_file(reference);
+        let path = dir.join("reference.md");
+        write(&path, &text).unwrap();
+        assert_eq!(file_state(&path, &text), State::Current);
+        write(&path, &format!("{text}\nmore")).unwrap();
+        assert_eq!(file_state(&path, &text), State::Edited);
+        let older = text.replace(&format!("z3d-version: \"{}\"", version()), "z3d-version: \"0.0.1\"");
+        let unsigned = older.replacen(&format!("z3d-hash: \"{}", recorded(&older, "z3d-hash: \"").unwrap().0), "z3d-hash: \"", 1);
+        let resigned = unsigned.replacen("z3d-hash: \"", &format!("z3d-hash: \"{}", short_hash(&unsigned)), 1);
+        write(&path, &resigned).unwrap();
+        assert_eq!(file_state(&path, &text), State::Older);
         let _ = fs::remove_dir_all(&dir);
 
         let agents = agents_file("Game");

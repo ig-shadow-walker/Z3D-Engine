@@ -426,7 +426,6 @@ fn new_shader(project: &Project, path: &str, surface: bool, from: Option<&str>, 
     };
     fs::create_dir_all(file.parent().expect("in assets/")).map_err(|e| format!("Couldn't make {}: {e}", file.display()))?;
     fs::write(&file, &code).map_err(|e| format!("Couldn't write {}: {e}", file.display()))?;
-    let kind = if surface { "surface shader" } else { "image effect" };
     if json {
         emit(json!({ "event": "shader_made", "file": format!("assets/{path}"), "kind": if surface { "surface" } else { "effect" } }));
     } else {

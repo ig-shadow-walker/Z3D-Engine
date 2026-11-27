@@ -20,6 +20,7 @@ mod audio;
 mod fx;
 mod light;
 mod nav;
+mod picture;
 mod change;
 mod check;
 mod game_check;

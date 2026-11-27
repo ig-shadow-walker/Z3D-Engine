@@ -53,6 +53,84 @@ pub struct EffectPass {
     pub time: f32,
 }
 
+/// Values the game's code gives the look's image effects while it runs, over the look's own:
+/// a shockwave's centre and strength, a hit flash fading out, a vignette that tightens with
+/// low health. Set them in the frames they change:
+///
+/// ```ignore
+/// fn flash(mut values: ResMut<EffectValues>, hit: Res<HitFlash>) {
+///     values.set("flash", "strength", hit.left / hit.length);
+///     values.set("shockwave", "center", Vec2::new(0.5, 0.4));
+/// }
+/// ```
+///
+/// They aren't render settings: nothing saves them, `z3d look save` leaves them out, and
+/// `z3d render` doesn't show them as changes. A value the effect's shader doesn't take, or an
+/// effect the look doesn't have (once its file is read), is left out with a warning (once).
+#[derive(Resource, Default, Debug, Clone)]
+pub struct EffectValues {
+    effects: HashMap<String, toml::Table>,
+}
+
+/// A number, or 2, 3 or 4 of them, for an effect's value (an `f32`, `vec2`, `vec3` or `vec4`
+/// in its shader). Colours give their linear red, green, blue and alpha.
+pub struct EffectValue(Vec<f32>);
+
+impl From<f32> for EffectValue {
+    fn from(value: f32) -> Self {
+        EffectValue(vec![value])
+    }
+}
+impl From<Vec2> for EffectValue {
+    fn from(value: Vec2) -> Self {
+        EffectValue(value.to_array().to_vec())
+    }
+}
+impl From<Vec3> for EffectValue {
+    fn from(value: Vec3) -> Self {
+        EffectValue(value.to_array().to_vec())
+    }
+}
+impl From<Vec4> for EffectValue {
+    fn from(value: Vec4) -> Self {
+        EffectValue(value.to_array().to_vec())
+    }
+}
+impl From<Color> for EffectValue {
+    fn from(value: Color) -> Self {
+        EffectValue(value.to_linear().to_f32_array().to_vec())
+    }
+}
+
+impl EffectValues {
+    /// Gives `effect` (its name in the look's `effects`) the value `value` until it's set
+    /// again or cleared.
+    pub fn set(&mut self, effect: &str, value: &str, to: impl Into<EffectValue>) {
+        let numbers = to.into().0;
+        let toml_value = match numbers.as_slice() {
+            [one] => toml::Value::Float(*one as f64),
+            many => toml::Value::Array(many.iter().map(|n| toml::Value::Float(*n as f64)).collect()),
+        };
+        self.effects.entry(effect.to_string()).or_default().insert(value.to_string(), toml_value);
+    }
+
+    /// What `effect`'s `value` was set to, if it was.
+    pub fn get(&self, effect: &str, value: &str) -> Option<Vec<f32>> {
+        let value = self.effects.get(effect)?.get(value)?;
+        shader::numbers(value)
+    }
+
+    /// Goes back to the look's values for `effect`.
+    pub fn clear(&mut self, effect: &str) {
+        self.effects.remove(effect);
+    }
+
+    /// Goes back to the look's values for every effect.
+    pub fn clear_all(&mut self) {
+        self.effects.clear();
+    }
+}
+
 /// Marks a camera whose effects read depth and normals, so the presets keep its prepasses.
 #[derive(Component)]
 pub(crate) struct EffectsReadDepth;
@@ -74,6 +152,7 @@ pub struct EffectsPlugin;
 impl Plugin for EffectsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<EffectShaders>()
+            .init_resource::<EffectValues>()
             .add_plugins(ExtractComponentPlugin::<LookEffects>::default())
             .add_systems(PostUpdate, update_effects.after(super::apply_to_cameras));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
@@ -140,11 +219,20 @@ fn shader_for(
     result
 }
 
+/// The values a shader takes, such as `strength (f32), center (vec2<f32>)`.
+fn describe_params(params: &[Param]) -> String {
+    if params.is_empty() {
+        return "no values".into();
+    }
+    params.iter().map(|p| format!("{} ({})", p.name, p.ty.wgsl())).collect::<Vec<_>>().join(", ")
+}
+
 /// Gives each game camera the effects of the settings in effect, with their values.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_effects(
     mut commands: Commands,
     presets: Res<RenderPresets>,
+    code_values: Res<EffectValues>,
     time: Res<Time>,
     mut made: ResMut<EffectShaders>,
     mut files: ResMut<ShaderFiles>,
@@ -179,7 +267,24 @@ fn update_effects(
             continue;
         };
         let owner = format!("effect.{}", setup.name);
-        let values = match shader::pack(&params, &setup.values, &owner, &[]) {
+        // The game's code's values over the look's: only values the shader takes, as many
+        // numbers as it takes.
+        let mut given = setup.values.clone();
+        for (key, value) in code_values.effects.get(&setup.name).into_iter().flatten() {
+            let fits = params.iter().find(|p| &p.name == key).map(|p| shader::numbers(value).is_some_and(|n| n.len() == p.ty.len()));
+            match fits {
+                Some(true) => {
+                    given.insert(key.clone(), value.clone());
+                }
+                _ => {
+                    let note = format!("EffectValues: {owner}.{key} = {value} doesn't fit its shader, which takes {}", describe_params(&params));
+                    if warned.insert(note.clone()) {
+                        warn!("{note}");
+                    }
+                }
+            }
+        }
+        let values = match shader::pack(&params, &given, &owner, &[]) {
             Ok((slots, notes)) => {
                 for note in notes {
                     if warned.insert(note.clone()) {
@@ -196,6 +301,16 @@ fn update_effects(
             }
         };
         ready.push(Ready { name: setup.name.clone(), stage: setup.stage, reads_depth, values, plain, source: setup.shader.clone(), code, version });
+    }
+    // Only once the look is read and in use: before that, its effects aren't there yet.
+    let look_ready = presets.has_look() && presets.pending_look().is_none();
+    for name in code_values.effects.keys().filter(|_| look_ready) {
+        if !setups.iter().any(|s| &s.name == name) {
+            let note = format!("EffectValues: the look has no effect `{name}`, so its values are left out");
+            if warned.insert(note.clone()) {
+                warn!("{note}");
+            }
+        }
     }
     let now = time.elapsed_secs_wrapped();
     for (entity, is_3d, msaa, projection, effects, reads_depth_now) in &mut cameras {

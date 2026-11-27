@@ -109,7 +109,7 @@ foreground. Arguments after `--` go to the game.
 - `z3d doctor`: what this machine is ready for (engine, Rust, this game, each export target),
   with the exact fix for anything missing. It changes nothing. `z3d doctor --json` for tools.
 - `z3d docs <topic>`: the engine's public types and functions with their docs. Topics: engine,
-  animation, audio, data, input, light2d, navigation, particles, physics, presets, random,
+  animation, audio, data, feel, input, light2d, navigation, particles, physics, presets, random,
   render, safe_area, saves, scene, settings, tags, text. `z3d docs <topic> <Item>` for one.
 - `z3d types <filter>`: the running game's component types and fields.
 - `z3d docs`: the list of topics; `z3d docs <topic> <Item>` one type or function in full.

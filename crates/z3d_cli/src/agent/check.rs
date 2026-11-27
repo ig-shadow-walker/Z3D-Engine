@@ -70,11 +70,16 @@ fn take_shot(
         }
         thread::sleep(Duration::from_millis(50));
     }
+    // Its measurements: evidence of flat, empty or murky pictures (see `picture`).
+    let measures = super::picture::measure(&path).ok();
     if json {
-        emit(json!({ "event": "shot", "path": path, "width": started["width"], "height": started["height"] }));
+        emit(json!({ "event": "shot", "path": path, "width": started["width"], "height": started["height"], "measures": measures }));
     } else {
         println!("{}", path.display());
         eprintln!("{}×{} picture of {}", started["width"], started["height"], camera.unwrap_or("the game's cameras"));
+        if let Some(measures) = &measures {
+            eprintln!("Measured: {}", super::picture::describe(measures));
+        }
     }
     Ok(0)
 }

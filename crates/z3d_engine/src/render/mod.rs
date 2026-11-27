@@ -50,7 +50,7 @@ mod surface;
 pub use adjust::{Adjustment, HoldQuality, level_for};
 pub use cpu::FrameCpu;
 pub use canvas::RenderScale;
-pub use effects::{EffectPass, LookEffects};
+pub use effects::{EffectPass, EffectValue, EffectValues, LookEffects};
 pub use looks::{LookFiles, LookText};
 pub use pace::{DisplayRate, goal as pace_goal};
 #[cfg(feature = "3d")]

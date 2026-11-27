@@ -104,7 +104,10 @@ Each step has exactly one of these (`message` can go with the checks):
    compares every game entity's components at the end. Fix any difference it lists.
 4. Explore by hand: `z3d pause`, `z3d press Space --hold 10`, `z3d step 30` (or
    `z3d step --seconds 0.5`), `z3d query <query>`, `z3d shot`, then `z3d resume`.
-5. Look: `z3d shot -o shots/<name>.png`, then open the PNG and look at it. Options:
+5. Look: `z3d shot -o shots/<name>.png`, then open the PNG and look at it. Every picture is
+   measured too (colour variety, main colour share, edges, contrast; with `--json` under
+   `measures`, and after each playtest `shot`): "blank" means nothing was drawn, and very low
+   numbers point at a flat, empty or murky scene. Options:
    `--camera <address>` (a camera that's off is switched on for the picture), `--size
    1920x1080`, `--colliders` (physics outlines drawn), `--from 0,40,-30 --at 0,0,0` (the
    picture from that point, looking at the other; the camera goes back after).
@@ -132,6 +135,14 @@ Each step has exactly one of these (`message` can go with the checks):
   and `restart` start games themselves, so they need `z3d stop` first.
 - Each run's game starts with the playtest's `seed`, so random numbers drawn while the game
   starts (`Startup` systems) repeat.
+- While the clock is paused, frames still run your `Update` systems, with
+  `time.delta_secs()` at 0. Input handling must not skip a frame because its delta is 0, or
+  presses landing there do nothing. And code that spawns things on its own (the next pickup
+  when none is left) does so in those frames, before the playtest reloads the scenes: what it
+  spawned survives the reload, beside what it spawns after. Spawn such things as children of
+  a scene entity (`ChildOf`), so the reload takes them away, or only on a gameplay event.
+- In queries, `name:` matches one entity's name, not an address path: `name:Menu/Start`
+  matches nothing. Use `in:Menu && name:Start` (`in:` matches what's under an entity).
 - Playtests wait for animated models to load before the first step, so their clips start on
   the same step every run.
 - `--twice` matches entities by address (or name); entities sharing one (a scene file spawned

@@ -165,6 +165,9 @@ while it runs.
    `strength = 0.8`. It gets `color_at(uv)`, `color_at_pixel(p)`, `depth_at(uv)`, `normal_at(uv)`,
    `frame.size`, `frame.time`, `luminance`, `to_srgb`, `to_linear`, `random` (`z3d look effects`
    lists all). Colours are linear light: convert with `to_srgb` / `to_linear` for steps and palettes.
+   The game's code can change an effect's values every frame (a shockwave's centre, a hit
+   flash fading) with `EffectValues`: `values.set("ink", "strength", 0.3)`. They aren't render
+   settings: nothing saves them (z3d-aaa-vfx has a shockwave and a flash).
 7. Your own surface lighting: `z3d look shader looks/noir/hatch.wgsl --surface`, then
    `shading = "looks/noir/hatch.wgsl"` with values in `[surface]`:
    ```wgsl

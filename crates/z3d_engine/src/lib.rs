@@ -39,6 +39,7 @@ pub mod particles;
 #[cfg(feature = "navigation")]
 pub mod navigation;
 pub mod render;
+pub mod feel;
 pub mod saves;
 pub mod text;
 mod tags;
@@ -59,6 +60,8 @@ pub mod prelude {
     pub use crate::input::{Actions, GamepadDetails, Gestures, TouchButton, TouchStick, TouchStickKnob};
     pub use crate::physics::prelude::*;
     pub use crate::saves::{SaveAppExt, SaveCommands, SaveEvent, Saved, Saves};
+    pub use crate::feel::{FeelClock, Hitstop, Shake};
+    pub use crate::render::{EffectValue, EffectValues};
     pub use crate::{Random, SafeArea, SceneEntity, Tags, Z3dPlugins};
     pub use bevy::prelude::*;
 }
@@ -125,6 +128,7 @@ impl PluginGroup for Z3dPlugins {
         plugins = plugins.add(render::RenderPresetsPlugin { config: render, adjust });
         plugins = plugins.add(text::TextPlugin { settings: self.settings.text.clone() });
         plugins = plugins.add(animation::AnimationPlugin);
+        plugins = plugins.add(feel::FeelPlugin);
         plugins = plugins.add(particles::ParticlesPlugin);
         plugins = plugins.add(light2d::Lighting2dPlugin);
         #[cfg(feature = "navigation")]

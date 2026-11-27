@@ -667,7 +667,10 @@ fn run_step(session: &Session, step: &Step, folder: &Path, sounds: &mut std::col
             if status["done"] == json!(true) {
                 return match status["error"].as_str() {
                     Some(error) => Err(error.to_string()),
-                    None => Ok(Some(path.display().to_string())),
+                    None => Ok(Some(match super::picture::measure(&path) {
+                        Ok(measures) => format!("{} ({})", path.display(), super::picture::describe(&measures)),
+                        Err(_) => path.display().to_string(),
+                    })),
                 };
             }
             if start.elapsed() > Duration::from_secs(30) {

@@ -24,6 +24,7 @@ pub const TOPICS: &[Topic] = &[
     Topic { name: "animation", files: &["crates/z3d_engine/src/animation"] },
     Topic { name: "audio", files: &["crates/z3d_engine/src/audio"] },
     Topic { name: "data", files: &["crates/z3d_engine/src/data.rs"] },
+    Topic { name: "feel", files: &["crates/z3d_engine/src/feel.rs"] },
     Topic { name: "input", files: &["crates/z3d_engine/src/input"] },
     Topic { name: "light2d", files: &["crates/z3d_engine/src/light2d"] },
     Topic { name: "navigation", files: &["crates/z3d_engine/src/navigation"] },
