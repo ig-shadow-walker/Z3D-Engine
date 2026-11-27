@@ -10,6 +10,21 @@ use std::ffi::{CStr, c_char};
 /// An id that's no body.
 pub const NO_BODY: u32 = u32::MAX;
 
+/// Whether this build of PhysX can run physics on an NVIDIA graphics card at all: Windows PCs
+/// with x86-64 processors. Everywhere else PhysX is built for the CPU only.
+pub const GPU_SUPPORT: bool = cfg!(z3d_physx_gpu);
+
+/// The NVIDIA graphics card physics can run on here, by name; `None` when there's none
+/// (no NVIDIA card or driver, NVIDIA's GPU library `PhysXGpu_64.dll` isn't with the game, or
+/// this build is CPU-only). Asking starts PhysX and, the first time, tries the card.
+pub fn gpu_name() -> Option<String> {
+    let mut name = [0 as c_char; 128];
+    // SAFETY: the buffer's own length goes with it; PhysX's interface ends the text with 0.
+    let len = unsafe { zp_gpu_name(name.as_mut_ptr(), name.len() as u32) };
+    // SAFETY: as above.
+    (len > 0).then(|| unsafe { CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned())
+}
+
 #[repr(C)]
 struct RawWorld {
     _private: [u8; 0],
@@ -256,6 +271,9 @@ unsafe extern "C" {
     fn zp_shape_release(shape: *mut RawShape);
 
     fn zp_world_create(max_bodies: u32, threads: u32) -> *mut RawWorld;
+    fn zp_world_create_on(max_bodies: u32, threads: u32, gpu: u8) -> *mut RawWorld;
+    fn zp_world_on_gpu(world: *const RawWorld) -> u8;
+    fn zp_gpu_name(out: *mut c_char, out_len: u32) -> u32;
     fn zp_world_destroy(world: *mut RawWorld);
     fn zp_world_set_gravity(world: *mut RawWorld, x: f32, y: f32, z: f32);
     fn zp_world_optimize(world: *mut RawWorld);
@@ -432,6 +450,20 @@ impl World {
     pub fn new(max_bodies: u32, threads: u32) -> World {
         // SAFETY: plain numbers in.
         World(unsafe { zp_world_create(max_bodies, threads) })
+    }
+
+    /// A world whose bodies are simulated on an NVIDIA graphics card when `gpu` is true and
+    /// this computer has one that can (see [`GPU_SUPPORT`] and [`gpu_name`]); otherwise on the
+    /// CPU, as [`World::new`]. [`World::on_gpu`] says which it got.
+    pub fn new_on(max_bodies: u32, threads: u32, gpu: bool) -> World {
+        // SAFETY: plain numbers in.
+        World(unsafe { zp_world_create_on(max_bodies, threads, u8::from(gpu)) })
+    }
+
+    /// Whether this world's bodies are simulated on the graphics card.
+    pub fn on_gpu(&self) -> bool {
+        // SAFETY: the world is alive as long as `self`.
+        unsafe { zp_world_on_gpu(self.0) != 0 }
     }
 
     pub fn set_gravity(&mut self, gravity: [f32; 3]) {

@@ -130,6 +130,13 @@ pub fn physics(action: Action, filter: Filter, json: bool) -> Result<u8> {
                 result["steps_per_second"],
                 shown(&result["gravity"])
             );
+            // PhysX says what it runs on; the other engines are always on the CPU.
+            if engine == "PhysX" {
+                match result["gpu"].as_str() {
+                    Some(card) => println!("Runs on the graphics card ({card})."),
+                    None => println!("Runs on the CPU."),
+                }
+            }
             println!(
                 "Bodies: {} dynamic, {} kinematic, {} static. {} ({} sensor{}). {} touching.",
                 bodies["dynamic"],

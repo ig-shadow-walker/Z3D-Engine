@@ -515,6 +515,14 @@ fn launch(project: &Project, executable: &Path, options: &RunOptions) -> Result<
         // What players would keep (their own bindings, save games) stays in the project
         // while it's being made (playtests run twice set their own, empty one).
         .env("Z3D_DATA_DIR", std::env::var_os("Z3D_DATA_DIR").map_or_else(|| project.dir.join(".z3d").join("data"), std::path::PathBuf::from));
+    // On a Windows PC, where NVIDIA's GPU library for PhysX is, so a PhysX game can run physics
+    // on an NVIDIA graphics card (exported games have the library next to them instead).
+    if cfg!(windows)
+        && std::env::var_os("Z3D_PHYSX_GPU_DLL").is_none()
+        && let Some(library) = crate::physics::physx_gpu_library()
+    {
+        command.env("Z3D_PHYSX_GPU_DLL", library);
+    }
     // The port the game answers z3d's other commands on.
     let port = crate::agent::Session::free_port()?;
     command.env(crate::agent::PORT_VAR, port.to_string());

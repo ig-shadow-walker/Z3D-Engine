@@ -34,8 +34,32 @@ pub(crate) struct NativeBackend {
 impl Plugin for NativeBackend {
     fn build(&self, app: &mut App) {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 16) as u32;
+        #[cfg(feature = "jolt")]
+        let world = zj::World::new(65536, threads);
+        // PhysX simulates on an NVIDIA graphics card when the game asks and the computer has
+        // one that can (z3d.toml's [physics] gpu); otherwise on the CPU.
+        #[cfg(feature = "physx")]
+        let world = {
+            use crate::PhysicsGpu;
+            let wanted = self.settings.gpu.resolved();
+            let world = zj::World::new_on(65536, threads, wanted != PhysicsGpu::Off);
+            let device = crate::PhysicsDevice { gpu: if world.on_gpu() { zj::gpu_name() } else { None } };
+            match (&device.gpu, wanted) {
+                (Some(card), _) => info!("PhysX runs on the graphics card ({card})."),
+                (None, PhysicsGpu::On) if !zj::GPU_SUPPORT => {
+                    warn!("[physics] gpu = \"on\", but PhysX runs on graphics cards on Windows PCs only; it runs on the CPU here.");
+                }
+                (None, PhysicsGpu::On) => warn!(
+                    "[physics] gpu = \"on\", but PhysX can't use a graphics card here, so it runs on the CPU. It needs an NVIDIA \
+                     card (GeForce GTX 16 series, RTX, or newer) with a current driver, and PhysXGpu_64.dll next to the game."
+                ),
+                (None, _) => {}
+            }
+            app.insert_resource(device);
+            world
+        };
         app.insert_resource(Native {
-            world: zj::World::new(65536, threads),
+            world,
             bodies: HashMap::default(),
             by_id: HashMap::default(),
             owner_of: HashMap::default(),

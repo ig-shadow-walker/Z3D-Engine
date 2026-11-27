@@ -248,6 +248,8 @@ pub fn info(In(_): In<Option<Value>>, world: &mut World) -> BrpResult {
         "gravity": round(world.resource::<Gravity>().0),
         "steps_per_second": steps.map(|s| s.round() as u64),
         "length_unit": settings.length_unit,
+        // The graphics card simulating the bodies (PhysX on a PC with an NVIDIA card), or null: the CPU.
+        "gpu": world.get_resource::<z3d_physics::PhysicsDevice>().and_then(|device| device.gpu.clone()),
         "bodies": { "dynamic": dynamic, "kinematic": kinematic, "static": fixed },
         "colliders": colliders,
         "sensors": sensors,

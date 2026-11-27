@@ -34,8 +34,18 @@ casts rays and reacts to collisions.
 - Units are metres, kilograms and seconds. A 2D game in pixels sets `length_unit = 100.0`
   (100 pixels a metre): the default gravity and the engine's tolerances scale with it.
 - Engines: `rapier` (the default, 2D or 3D), `avian` (2D or 3D), `jolt` and `physx` (3D only,
-  built from C++ source the first build downloads; `z3d setup jolt` fetches it ahead). PhysX's
-  GPU features need an NVIDIA card. Switching engines is one line in z3d.toml.
+  built from C++ source the first build downloads; `z3d setup jolt` fetches it ahead).
+  Switching engines is one line in z3d.toml.
+- PhysX on a graphics card: `gpu = "auto"` under `[physics]` (with `engine = "physx"`) simulates
+  the bodies on an NVIDIA card when the PC has one, and on the CPU everywhere else: Windows
+  PCs only, never Mac, Linux, phones, or AMD and Intel graphics. `"off"` is the default; `"on"`
+  is `"auto"` with a warning when it can't. Only for a game whose design depends on huge
+  numbers of moving bodies on NVIDIA PCs: on one test PC, piles of 4,000 and 8,000 boxes took
+  9 and 13 ms a frame on the card where that PC's 4-thread CPU took 59 and 612; with 2,000
+  boxes or fewer the CPU was faster. Every other game leaves it off, and games for every
+  platform pick `jolt` or `rapier`. `z3d physics` says which it runs on ("Runs on the graphics
+  card" or "Runs on the CPU"); `Z3D_PHYSICS_GPU=off` (or `auto`) overrides it for one run.
+  Exports for Windows take NVIDIA's `PhysXGpu_64.dll` along, next to the game.
 - Speed with many bodies (boxes tumbling onto a pile, physics time per frame on an M4 Pro;
   `benchmarks/big-scenes` in the engine): 1,000 boxes: Jolt 0.9 ms, Rapier 1.1, PhysX 1.8,
   Avian 3.9. 4,000: Rapier 2.9, Jolt 4.3, PhysX 4.5, Avian 10.6. 10,000: Rapier 7.4, Jolt 11.8,

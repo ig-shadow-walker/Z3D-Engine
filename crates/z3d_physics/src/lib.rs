@@ -107,12 +107,65 @@ pub struct PhysicsSettings {
     /// example 100 for a 2D game measured in pixels. The engine's tolerances and the
     /// default gravity scale with it.
     pub length_unit: f32,
+    /// PhysX only: whether physics runs on an NVIDIA graphics card. `"off"` (the default)
+    /// never does, `"auto"` uses one when the computer has it, `"on"` is `"auto"` with a
+    /// warning when it can't. See [`PhysicsGpu`].
+    pub gpu: PhysicsGpu,
 }
 
 impl Default for PhysicsSettings {
     fn default() -> Self {
-        PhysicsSettings { engine: PhysicsEngine::Rapier, dimensions: 3, gravity: None, steps_per_second: 60, length_unit: 1.0 }
+        PhysicsSettings {
+            engine: PhysicsEngine::Rapier,
+            dimensions: 3,
+            gravity: None,
+            steps_per_second: 60,
+            length_unit: 1.0,
+            gpu: PhysicsGpu::Off,
+        }
     }
+}
+
+/// `[physics] gpu`: whether PhysX simulates on an NVIDIA graphics card.
+///
+/// It can on Windows PCs with an NVIDIA card (GeForce GTX 16 series or RTX and newer) and
+/// NVIDIA's GPU library (`PhysXGpu_64.dll`) next to the game, which z3d puts there. Everywhere
+/// else, and with every other physics engine, physics runs on the CPU whatever this says.
+/// A graphics card pays off with thousands of moving bodies; a small scene is faster on the
+/// CPU, so games ask for it: the default is `"off"`.
+///
+/// The `Z3D_PHYSICS_GPU` environment variable (`auto`, `on` or `off`) overrides it when the
+/// game starts, for players and for testing. It's settled when the game starts: [`PhysicsDevice`]
+/// says what physics runs on.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PhysicsGpu {
+    /// On the CPU.
+    #[default]
+    Off,
+    /// On the graphics card when it can, otherwise on the CPU.
+    Auto,
+    /// As `Auto`, and a warning says why when it can't.
+    On,
+}
+
+impl PhysicsGpu {
+    /// The setting, unless `Z3D_PHYSICS_GPU` overrides it.
+    pub fn resolved(self) -> PhysicsGpu {
+        match std::env::var("Z3D_PHYSICS_GPU").map(|value| value.to_ascii_lowercase()).as_deref() {
+            Ok("auto") => PhysicsGpu::Auto,
+            Ok("on" | "1" | "true") => PhysicsGpu::On,
+            Ok("off" | "0" | "false") => PhysicsGpu::Off,
+            _ => self,
+        }
+    }
+}
+
+/// What physics runs on: `gpu` is the graphics card's name when it simulates the bodies,
+/// `None` on the CPU. A resource while physics runs.
+#[derive(Resource, Debug, Clone, PartialEq, Eq, Default)]
+pub struct PhysicsDevice {
+    pub gpu: Option<String>,
 }
 
 /// The physics engines a game can pick.
@@ -153,6 +206,12 @@ impl PhysicsSettings {
         }
         if !(self.length_unit > 0.0 && self.length_unit.is_finite()) {
             return Err("[physics] length_unit must be more than 0.".into());
+        }
+        if self.gpu == PhysicsGpu::On && self.engine != PhysicsEngine::Physx {
+            return Err(format!(
+                "[physics] gpu = \"on\" is for engine = \"physx\": {} runs on the CPU. Take the line out, or pick PhysX.",
+                self.engine.name()
+            ));
         }
         Ok(())
     }
@@ -724,7 +783,10 @@ impl Plugin for PhysicsPlugin {
                 settings.feature()
             ),
         }
-        app.insert_resource(Time::<Fixed>::from_hz(f64::from(settings.steps_per_second))).insert_resource(settings.clone());
+        app.insert_resource(Time::<Fixed>::from_hz(f64::from(settings.steps_per_second)))
+            .insert_resource(settings.clone())
+            // On the CPU, unless PhysX finds a graphics card (native.rs).
+            .init_resource::<PhysicsDevice>();
         joints::add_shared_joint_systems(app);
         #[cfg(any(feature = "avian3d", feature = "avian2d"))]
         app.add_plugins(avian::AvianBackend { settings: settings.clone() });
@@ -759,5 +821,12 @@ mod tests {
         assert!(settings("engine = \"havok\"").unwrap_err().contains("avian"));
         assert!(settings("dimensions = 4").unwrap_err().contains("2 or 3"));
         assert!(settings("enigne = \"avian\"").unwrap_err().contains("engine"));
+        // Physics on a graphics card is PhysX's: off unless a game asks, and "on" only with PhysX.
+        assert_eq!(default.gpu, PhysicsGpu::Off);
+        assert_eq!(settings("engine = \"physx\"").unwrap().gpu, PhysicsGpu::Off);
+        assert_eq!(settings("engine = \"physx\"\ngpu = \"auto\"").unwrap().gpu, PhysicsGpu::Auto);
+        assert_eq!(settings("engine = \"physx\"\ngpu = \"on\"").unwrap().gpu, PhysicsGpu::On);
+        assert!(settings("engine = \"jolt\"\ngpu = \"on\"").unwrap_err().contains("physx"));
+        assert!(settings("engine = \"physx\"\ngpu = \"maybe\"").is_err());
     }
 }

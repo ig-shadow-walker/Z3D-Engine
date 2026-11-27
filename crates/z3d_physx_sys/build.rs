@@ -88,15 +88,32 @@ fn main() {
     let target_arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
     let windows = target_os == "windows";
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    // Physics on NVIDIA graphics cards: on Windows PCs with x86-64 processors, PhysX is built
+    // able to load NVIDIA's GPU library (PhysXGpu_64.dll) when the game starts. The library
+    // itself isn't built here (it needs NVIDIA's CUDA toolkit); without it, or without an
+    // NVIDIA card, the game runs PhysX on the CPU. Every other platform builds exactly the
+    // CPU-only PhysX it always has.
+    let gpu = windows && target_arch == "x86_64";
+    println!("cargo:rustc-check-cfg=cfg(z3d_physx_gpu)");
+    if gpu {
+        println!("cargo:rustc-cfg=z3d_physx_gpu");
+    }
 
     // Every folder of PhysX's source is an include folder (its files include each other by
-    // name), except other platforms' and the GPU's.
+    // name), except other platforms' and the GPU's. With GPU support, the one GPU folder kept
+    // is the small loader for NVIDIA's GPU library (source/physx/src/gpu).
     let skip = |dir: &Path| {
         let name = dir.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        LEFT_OUT.contains(&name) || name.starts_with("gpu") || name == if windows { "unix" } else { "windows" }
+        let gpu_folder = name.starts_with("gpu") && !(gpu && name == "gpu");
+        LEFT_OUT.contains(&name) || gpu_folder || name == if windows { "unix" } else { "windows" }
     };
     let mut includes = vec![physx.join("include")];
     folders(&physx.join("source"), &skip, &mut includes);
+    if gpu {
+        // Headers the loader and the scene code share with the GPU library.
+        includes.push(physx.join("source/physxgpu/include"));
+        includes.push(physx.join("source/cudamanager/include"));
+    }
 
     let mut files = Vec::new();
     for module in MODULES {
@@ -133,12 +150,18 @@ fn main() {
         // Physics is far too slow unoptimised, so PhysX is always optimised, as Rust
         // libraries are in z3d's development builds.
         .opt_level(3)
-        // PhysX's release settings: no visual debugger connections. On the CPU only for now.
+        // PhysX's release settings: no visual debugger connections.
         .define("NDEBUG", None)
         .define("PX_SUPPORT_PVD", "0")
         .define("PX_SUPPORT_OMNI_PVD", "0")
-        .define("PX_PHYSX_STATIC_LIB", None)
-        .define("DISABLE_CUDA_PHYSX", None);
+        .define("PX_PHYSX_STATIC_LIB", None);
+    if gpu {
+        // The same settings NVIDIA's GPU library is built with, and the name it's loaded by.
+        build.define("PX_PUBLIC_RELEASE", "1").define("PX_PHYSX_GPU_SHARED_LIB_NAME", "PhysXGpu_64.dll").define("Z3D_PHYSX_GPU", "1");
+    } else {
+        // On the CPU only.
+        build.define("DISABLE_CUDA_PHYSX", None);
+    }
     if target_arch != "x86_64" && target_arch != "x86" {
         build.define("PX_SIMD_DISABLED", None);
     }

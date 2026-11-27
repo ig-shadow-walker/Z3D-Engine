@@ -12,6 +12,10 @@
 // the ground or push bodies by itself.
 
 #include <PxPhysicsAPI.h>
+#if Z3D_PHYSX_GPU
+#include <gpu/PxGpu.h>
+#include <cudamanager/PxCudaContextManager.h>
+#endif
 #include <cooking/PxCooking.h>
 #include <characterkinematic/PxControllerManager.h>
 #include <characterkinematic/PxCapsuleController.h>
@@ -20,9 +24,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -37,8 +43,11 @@ const uint32_t kNone = 0xFFFFFFFF;
 
 class Errors final : public PxErrorCallback {
 public:
+	// While z3d finds out whether a graphics card can run physics, PhysX's complaints (no
+	// NVIDIA card, no GPU library) aren't errors: the game runs on the CPU.
+	bool quiet = false;
 	void reportError(PxErrorCode::Enum code, const char *message, const char *file, int line) override {
-		if (code == PxErrorCode::eDEBUG_INFO || code == PxErrorCode::eDEBUG_WARNING)
+		if (quiet || code == PxErrorCode::eDEBUG_INFO || code == PxErrorCode::eDEBUG_WARNING)
 			return;
 		std::fprintf(stderr, "PhysX: %s (%s:%d)\n", message, file, line);
 	}
@@ -57,6 +66,44 @@ void Start() {
 		PxInitExtensions(*gPhysics, nullptr);
 	});
 }
+
+// --- Physics on an NVIDIA graphics card (Windows PCs; see build.rs). PhysX loads NVIDIA's GPU
+// library when asked for a CUDA context; with no library or no NVIDIA card there is none, and
+// worlds run on the CPU.
+
+#if Z3D_PHYSX_GPU
+// Where the GPU library is, when it isn't next to the program (z3d says, in Z3D_PHYSX_GPU_DLL).
+class GpuLibrary final : public PxGpuLoadHook {
+public:
+	std::string path;
+	const char *getPhysXGpuDllName() const override { return path.c_str(); }
+};
+
+GpuLibrary gGpuLibrary;
+PxCudaContextManager *gCuda = nullptr;
+std::once_flag gCudaTried;
+
+// The graphics card's CUDA context, or null when physics can't run on one here.
+PxCudaContextManager *Cuda() {
+	std::call_once(gCudaTried, [] {
+		const char *path = std::getenv("Z3D_PHYSX_GPU_DLL");
+		if (path != nullptr && path[0] != 0) {
+			gGpuLibrary.path = path;
+			PxSetPhysXGpuLoadHook(&gGpuLibrary);
+		}
+		gErrors.quiet = true;
+		PxCudaContextManagerDesc desc;
+		PxCudaContextManager *cuda = PxCreateCudaContextManager(*gFoundation, desc, nullptr);
+		if (cuda != nullptr && !cuda->contextIsValid()) {
+			cuda->release();
+			cuda = nullptr;
+		}
+		gErrors.quiet = false;
+		gCuda = cuda;
+	});
+	return gCuda;
+}
+#endif
 
 PxVec3 V(const float *v) { return PxVec3(v[0], v[1], v[2]); }
 PxQuat Q(const float *q) { return PxQuat(q[0], q[1], q[2], q[3]).getNormalized(); }
@@ -298,6 +345,8 @@ public:
 struct ZpWorld {
 	PxDefaultCpuDispatcher *dispatcher = nullptr;
 	PxScene *scene = nullptr;
+	// Whether bodies are simulated on the graphics card.
+	bool gpu = false;
 	PxControllerManager *controllers = nullptr;
 	Contacts contacts;
 	std::unordered_map<uint32_t, Body> bodies;
@@ -599,7 +648,9 @@ void zp_shape_release(ZpShape *shape) {
 
 // --- Worlds.
 
-ZpWorld *zp_world_create(uint32_t, uint32_t threads) {
+// A world on the CPU, or with `gpu` on an NVIDIA graphics card when this computer has one
+// that can (otherwise on the CPU all the same: `zp_world_on_gpu` says which).
+ZpWorld *zp_world_create_on(uint32_t, uint32_t threads, uint8_t gpu) {
 	Start();
 	ZpWorld *world = new ZpWorld;
 	world->dispatcher = PxDefaultCpuDispatcherCreate(threads);
@@ -612,9 +663,44 @@ ZpWorld *zp_world_create(uint32_t, uint32_t threads) {
 	// Pairs of static and kinematic bodies reach the filter, so sensors can sense them.
 	desc.staticKineFilteringMode = PxPairFilteringMode::eKEEP;
 	desc.kineKineFilteringMode = PxPairFilteringMode::eKEEP;
-	world->scene = gPhysics->createScene(desc);
+#if Z3D_PHYSX_GPU
+	PxCudaContextManager *cuda = gpu != 0 ? Cuda() : nullptr;
+	if (cuda != nullptr) {
+		PxSceneDesc on_gpu = desc;
+		on_gpu.cudaContextManager = cuda;
+		on_gpu.flags |= PxSceneFlag::eENABLE_GPU_DYNAMICS;
+		on_gpu.broadPhaseType = PxBroadPhaseType::eGPU;
+		gErrors.quiet = true;
+		world->scene = gPhysics->createScene(on_gpu);
+		gErrors.quiet = false;
+		world->gpu = world->scene != nullptr;
+	}
+#else
+	(void)gpu;
+#endif
+	if (world->scene == nullptr)
+		world->scene = gPhysics->createScene(desc);
 	world->controllers = PxCreateControllerManager(*world->scene);
 	return world;
+}
+
+ZpWorld *zp_world_create(uint32_t max_bodies, uint32_t threads) { return zp_world_create_on(max_bodies, threads, 0); }
+
+// 1 when the world's bodies are simulated on the graphics card.
+uint8_t zp_world_on_gpu(const ZpWorld *world) { return world->gpu ? 1 : 0; }
+
+// The graphics card physics runs on (its name, cut to fit `out`), or an empty string when
+// there's none physics can use. Returns the name's length.
+uint32_t zp_gpu_name(char *out, uint32_t out_len) {
+	const char *name = "";
+#if Z3D_PHYSX_GPU
+	Start();
+	PxCudaContextManager *cuda = Cuda();
+	if (cuda != nullptr)
+		name = cuda->getDeviceName();
+#endif
+	SetError(name, out, out_len);
+	return uint32_t(std::strlen(name));
 }
 
 void zp_world_destroy(ZpWorld *world) {

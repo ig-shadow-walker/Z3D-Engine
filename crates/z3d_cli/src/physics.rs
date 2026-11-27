@@ -26,12 +26,31 @@ pub struct PhysicsSettings {
     pub gravity: Option<[f32; 3]>,
     pub steps_per_second: u32,
     pub length_unit: f32,
+    pub gpu: PhysicsGpu,
 }
 
 impl Default for PhysicsSettings {
     fn default() -> Self {
-        PhysicsSettings { engine: PhysicsEngine::Rapier, dimensions: 3, gravity: None, steps_per_second: 60, length_unit: 1.0 }
+        PhysicsSettings {
+            engine: PhysicsEngine::Rapier,
+            dimensions: 3,
+            gravity: None,
+            steps_per_second: 60,
+            length_unit: 1.0,
+            gpu: PhysicsGpu::Off,
+        }
     }
+}
+
+/// `[physics] gpu`: whether PhysX simulates on an NVIDIA graphics card (the engine's
+/// `z3d_physics::PhysicsGpu`). Off unless a game asks.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PhysicsGpu {
+    #[default]
+    Off,
+    Auto,
+    On,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,6 +161,12 @@ impl PhysicsSettings {
         if !(self.length_unit > 0.0 && self.length_unit.is_finite()) {
             return Err("[physics] length_unit must be more than 0.".into());
         }
+        if self.gpu == PhysicsGpu::On && self.engine != PhysicsEngine::Physx {
+            return Err(format!(
+                "[physics] gpu = \"on\" is for engine = \"physx\": {} runs on the CPU. Take the line out, or pick PhysX.",
+                self.engine.name()
+            ));
+        }
         Ok(())
     }
 
@@ -173,6 +198,14 @@ pub fn template_section(engine: Option<PhysicsEngine>, two_d: Option<f32>) -> St
                 engine.key(),
                 if two_d.is_some() { 2 } else { 3 }
             );
+            if engine == PhysicsEngine::Physx {
+                section.push_str(
+                    "# Physics on an NVIDIA graphics card (Windows PCs): \"off\" (the default), \"auto\" (when the PC\n\
+                     # has one, otherwise the CPU) or \"on\" (auto, with a warning when it can't). It pays off\n\
+                     # with thousands of moving bodies; small scenes are faster on the CPU.\n\
+                     # gpu = \"auto\"\n",
+                );
+            }
             if let Some(unit) = two_d {
                 section.push_str(&format!(
                     "# Pixels in a metre: physics' sizes, speeds and gravity (9.81 m/s² down) are in pixels.\n\
@@ -269,6 +302,26 @@ pub fn fetch_source(source: &CppSource, tool: &crate::toolchain::Tool, area: &st
         eprintln!("{name}'s source is in {}.", dir.display());
     }
     Ok(dir)
+}
+
+/// NVIDIA's GPU library for PhysX, which a PhysX game loads when it starts to run physics on an
+/// NVIDIA graphics card (Windows PCs with x86-64 processors; see z3d_physx_sys's build.rs).
+pub const PHYSX_GPU_LIBRARY: &str = "PhysXGpu_64.dll";
+
+/// Where z3d keeps NVIDIA's GPU library for the PhysX version the engine uses:
+/// `~/.z3d/physics/physx/<version>/gpu/windows-x64/PhysXGpu_64.dll`. `None` when it isn't
+/// there (PhysX games then run on the CPU). It's built from PhysX's source with NVIDIA's CUDA
+/// toolkit, with the same settings as z3d's PhysX, so the two fit together.
+pub fn physx_gpu_library() -> Option<PathBuf> {
+    let engine = Engine::find().ok()?;
+    let version = crate::toolchain::Toolchain::load(&engine).ok()?.physics.physx?.version;
+    let library = download::z3d_home().ok()?.join("physics/physx").join(version).join("gpu/windows-x64").join(PHYSX_GPU_LIBRARY);
+    library.is_file().then_some(library)
+}
+
+/// Whether a game's settings have PhysX try a graphics card (`[physics] gpu` is "auto" or "on").
+pub fn wants_physx_gpu(settings: &Settings) -> bool {
+    settings.physics.as_ref().is_some_and(|physics| physics.engine == PhysicsEngine::Physx && physics.gpu != PhysicsGpu::Off)
 }
 
 /// `z3d setup jolt` or `z3d setup physx`: the engine's source now, rather than on the first

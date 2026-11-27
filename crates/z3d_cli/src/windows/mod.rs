@@ -96,6 +96,23 @@ pub fn export(arch: Option<ArchChoice>, flags: OptimisationFlags, json: bool) ->
             .ok_or_else(|| format!("The build finished, but Cargo didn't report a program for {}.", project.name))?;
         let arch_dir = project.dir.join("dist/windows").join(arch.id);
         let folder = package(&project, &name, &program, &arch_dir)?;
+        // A PhysX game takes NVIDIA's GPU library along, so physics runs on players' NVIDIA
+        // graphics cards (x64 only; without the library the game runs PhysX on the CPU).
+        if arch.id == X64.id && crate::settings::Settings::read(&project).is_ok_and(|settings| crate::physics::wants_physx_gpu(&settings)) {
+            match crate::physics::physx_gpu_library() {
+                Some(library) => {
+                    copy_file(&library, &folder.join(crate::physics::PHYSX_GPU_LIBRARY))?;
+                    if !json {
+                        eprintln!("Included {} (physics on NVIDIA graphics cards).", crate::physics::PHYSX_GPU_LIBRARY);
+                    }
+                }
+                None if !json => eprintln!(
+                    "{} isn't on this computer, so this game runs PhysX on the CPU on every PC.",
+                    crate::physics::PHYSX_GPU_LIBRARY
+                ),
+                None => {}
+            }
+        }
         let zip = arch_dir.join(format!("{name}-windows-{}.zip", arch.id));
         zip_folder(&folder, &zip)?;
         let size = size_on_disk(&folder);
