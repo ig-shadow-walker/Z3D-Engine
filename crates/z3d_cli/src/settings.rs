@@ -34,6 +34,8 @@ pub struct Settings {
     pub navigation: Option<toml::Table>,
     /// How exported games are built.
     pub export: ExportSettings,
+    /// The packs the game uses (see packs.rs).
+    pub packs: Option<toml::Table>,
     /// The looks the game can use: the built-in ones and its files in assets/looks/ (not
     /// in z3d.toml; read with it).
     #[serde(skip)]

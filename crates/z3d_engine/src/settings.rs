@@ -77,6 +77,8 @@ pub struct Settings {
     pub navigation: Option<toml::Table>,
     /// How z3d builds exported games (z3d reads it; the game doesn't need it).
     pub export: Option<toml::Table>,
+    /// The packs the game uses (z3d reads it; each pack's plugin is in the game's src/packs.rs).
+    pub packs: Option<toml::Table>,
 }
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq)]

@@ -1,0 +1,27 @@
+# The pulse pack's ring burst: a few glowing rings that grow and fade. Copied into the game
+# as assets/packs/pulse/fx/ring-burst.fx.toml.
+duration = 0.1
+looping = false
+dimensions = 3
+
+[emit]
+bursts = [{ at = 0.0, count = 6 }]
+shape = "point"
+direction = [0, 1, 0]
+spread = 15
+
+[start]
+speed = [0.2, 0.6]
+lifetime = [0.6, 0.9]
+size = [0.4, 0.7]
+color = ["#7fe8ff", "#c6a4ff"]
+
+[over_life]
+size = [0.3, 2.5, 3.0]
+color = ["#ffffff", "#ffffff00"]
+
+[look]
+texture = "packs/pulse/ring.png"
+blend = "add"
+glow = 1.4
+facing = "camera"

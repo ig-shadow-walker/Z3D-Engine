@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+# Packs' crates (packs/<name>/z3d/crate) are built and tested with the engine; games get them
+# only when they take the pack (see crates/z3d_cli/src/packs.rs).
+members = ["crates/*", "packs/*/z3d/crate"]
 # The game template is copied out by `z3d new`, never built in place.
 exclude = ["templates"]
 
@@ -43,6 +45,8 @@ opt-level = 3
 # dependencies pull in. The fork lives next to this repo, on its `dev` branch.
 # Keep this list in sync with ZettaBevy/crates when upgrading Bevy.
 [patch.crates-io]
+# Packs' crates ask for z3d_engine by version (games point it at their engine); here it's this one.
+z3d_engine = { path = "crates/z3d_engine" }
 bevy = { path = "../ZettaBevy" }
 # Bevy's window library, with the fix iOS 27 needs (see ../ZettaBevy/patches/README.md).
 winit = { path = "../ZettaBevy/patches/winit" }

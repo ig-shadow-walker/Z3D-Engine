@@ -7978,6 +7978,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "z3d_pack_elements"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "serde",
+ "toml 0.9.12+spec-1.1.0",
+ "z3d_engine",
+]
+
+[[package]]
+name = "z3d_pack_pulse"
+version = "0.1.0"
+dependencies = [
+ "z3d_engine",
+]
+
+[[package]]
 name = "z3d_physics"
 version = "0.1.0"
 dependencies = [

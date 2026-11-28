@@ -1,0 +1,7 @@
+# A z3d pack: an add-on a game takes with `z3d pack add pulse`. See packs/README.md.
+name = "pulse"
+version = "0.1.0"
+description = "Things that pulse: a Pulse that breathes an object's size, and a ring burst. A small pack that shows how packs work."
+author = "Zetta 3D"
+# The z3d versions it works with (a version requirement: "0.1" is 0.1.x).
+z3d = "0.1"

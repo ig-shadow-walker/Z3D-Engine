@@ -337,7 +337,7 @@ fn add_bytes<W: io::Write>(tar: &mut tar::Builder<W>, path: &Path, bytes: &[u8],
 }
 
 /// Adds a file with fixed times and owners, so packing the same files gives the same bundle.
-fn add_file<W: io::Write>(tar: &mut tar::Builder<W>, source: &Path, path: &Path) -> Result<()> {
+pub(crate) fn add_file<W: io::Write>(tar: &mut tar::Builder<W>, source: &Path, path: &Path) -> Result<()> {
     let metadata = source.symlink_metadata().map_err(|e| format!("Couldn't read {}: {e}", source.display()))?;
     if metadata.file_type().is_symlink() {
         let target = fs::read_link(source).map_err(|e| format!("Couldn't read {}: {e}", source.display()))?;

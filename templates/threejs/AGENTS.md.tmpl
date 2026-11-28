@@ -48,6 +48,18 @@ In `.agents/skills/` (and `.claude/skills/`). Read the matching skill before wor
 area: {{skills}}. For work on the game as a whole, start with `z3d-threejs-director`; it says
 when to read the others.
 
+### Packs
+
+Optional add-ons for z3d (effects, systems, assets), each with its own skill. `z3d packs`
+lists them; `z3d pack add <name>` (or a pack's URL) adds one to this game (its code in
+`src/packs/`, its files in `public/packs/`, its skill). A pack adds to the download: ask the
+person first, saying
+what it is and its size. The game's packs are in z3d.toml's `[packs]`, their skills start
+`z3d-pack-`, and their files are the pack's: copy one into `src/game/` to change it.
+`z3d packs` marks z3d's own packs as official. Any other pack (one added by URL or file)
+comes from its maker: before adding it, tell the person who made it and where it's from,
+and add it only on their yes for that pack.
+
 ### Rules
 
 - Use `game.random`, never `Math.random`, and `time.delta` from the game's clock, never the

@@ -5,6 +5,8 @@
 //! `#[reflect(Component, Default)]`. On computers `src/main.rs` starts the game; phones
 //! start it through `#[z3d_engine::main]`.
 
+mod packs;
+
 use z3d_engine::prelude::*;
 
 /// Starts the game, with the settings in z3d.toml (which spawn the start scene).
@@ -12,6 +14,8 @@ use z3d_engine::prelude::*;
 pub fn main() -> AppExit {
     App::new()
         .add_plugins(Z3dPlugins::new(include_str!("../z3d.toml")).version(env!("CARGO_PKG_VERSION")))
+        // The game's packs (z3d.toml's [packs]; z3d writes src/packs.rs).
+        .add_plugins(packs::Packs)
         .add_systems(Update, spin)
         .run()
 }

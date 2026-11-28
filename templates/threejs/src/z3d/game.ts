@@ -73,6 +73,7 @@ export class Game {
   // Set by z3d while it takes a picture: the loop doesn't draw over it.
   holdDrawing = false;
   private readonly systems: System[] = [];
+  private readonly drawers: ((camera: THREE.PerspectiveCamera) => void)[] = [];
   private readonly shakeOn = new ShakeOn();
   private lastFrame = 0;
   private running = false;
@@ -100,7 +101,13 @@ export class Game {
   // Makes the game and its renderer (async: the GPU is asked for first).
   static async create(canvas: HTMLCanvasElement, options: GameOptions): Promise<Game> {
     const game = new Game(canvas, options);
-    await game.renderer.init();
+    try {
+      await game.renderer.init();
+    } catch (error) {
+      // Neither WebGPU nor WebGL2: say so instead of a blank page.
+      showUnsupported(canvas);
+      throw error;
+    }
     const backend = (game.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend;
     game.backend = backend ? "webgpu" : "webgl2";
     game.resize();
@@ -124,11 +131,18 @@ export class Game {
     this.stats.add(this.stats.updates, performance.now() - started);
   }
 
+  // Runs `drawer` before every picture, with the camera as it draws (shaken, or moved for a
+  // `z3d shot --from` picture): for effects built to face the camera (bolts, sparks).
+  beforeDraw(drawer: (camera: THREE.PerspectiveCamera) => void): void {
+    this.drawers.push(drawer);
+  }
+
   // Draws the current state (with the camera's shake on for the picture only).
   draw(): void {
     const started = performance.now();
     this.renderer.info.reset();
     this.shakeOn.apply(this.camera, this.shake, this.clock.feelElapsed);
+    for (const drawer of this.drawers) drawer(this.camera);
     if (this.pipeline) this.pipeline.render();
     else this.renderer.render(this.scene, this.camera);
     this.shakeOn.remove(this.camera);
@@ -166,4 +180,14 @@ export class Game {
       void import("./bridge").then((bridge) => bridge.install(this));
     }
   }
+}
+
+// What players see on a browser (or computer) that offers neither WebGPU nor WebGL2.
+function showUnsupported(canvas: HTMLCanvasElement): void {
+  const note = document.createElement("div");
+  note.setAttribute("data-z3d", "Unsupported");
+  note.style.cssText = "position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:24px;text-align:center;font:16px/1.5 system-ui,sans-serif;color:#f2f4f8;background:#101218";
+  note.textContent = "This game needs WebGPU or WebGL2, which this browser isn't offering. Try a recent Chrome, Edge, Firefox or Safari, with hardware acceleration turned on in its settings.";
+  canvas.style.display = "none";
+  document.body.appendChild(note);
 }

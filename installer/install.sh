@@ -12,6 +12,8 @@
 #   Z3D_VERSION       install this version (such as 0.2.0) instead of the newest
 #   Z3D_HOME          install into this folder instead of ~/.z3d
 #   Z3D_NO_SETUP=1    don't run `z3d setup`
+#   Z3D_PACKS         packs to download during setup, such as "pulse,sparks" (otherwise
+#                     `z3d setup` lists the packs and asks; games can add packs any time)
 #   Z3D_NO_PATH=1     don't change your PATH
 #   Z3D_RELEASES_URL  download from here instead of GitHub (for testing a release)
 

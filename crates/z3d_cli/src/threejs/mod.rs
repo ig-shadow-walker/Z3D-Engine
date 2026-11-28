@@ -247,7 +247,7 @@ pub fn setup(json: bool) -> Result<u8> {
 }
 
 /// The game's packages, installed when they aren't.
-fn ensure_packages(project: &Project, json: bool) -> Result<()> {
+pub(crate) fn ensure_packages(project: &Project, json: bool) -> Result<()> {
     node_major()?;
     if project.dir.join("node_modules/vite").is_dir() && project.dir.join("node_modules/three").is_dir() {
         return Ok(());
@@ -350,7 +350,7 @@ fn typescript_problems(output: &str) -> Vec<(String, u64, u64, String)> {
 }
 
 /// Typechecks the game; Err with its problems.
-fn typecheck(project: &Project) -> std::result::Result<(), Vec<serde_json::Value>> {
+pub(crate) fn typecheck(project: &Project) -> std::result::Result<(), Vec<serde_json::Value>> {
     let output = Command::new(npx_program()).args(["--no-install", "tsc", "--noEmit", "--pretty", "false"]).current_dir(&project.dir).output();
     let output = match output {
         Ok(output) => output,

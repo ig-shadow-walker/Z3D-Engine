@@ -353,7 +353,8 @@ fn retired(dir: &Path) -> Vec<PathBuf> {
         let Ok(entries) = fs::read_dir(dir.join(folder)) else { continue };
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("z3d-") {
+            // Packs' skills (z3d-pack-...) are the packs' to manage (`z3d pack`).
+            if !name.starts_with("z3d-") || name.starts_with("z3d-pack-") {
                 continue;
             }
             match SKILLS.iter().find(|s| s.name == name) {

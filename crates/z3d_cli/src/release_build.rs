@@ -83,6 +83,11 @@ pub fn build(options: &Options) -> Result<u8> {
     let packed = crate::bundle::pack_bundle(&engine, Some(output.clone()))?;
     let _ = fs::remove_file(output.join(format!("{}.sha256", engine_archive(&version))));
 
+    say(json, "Packing the packs...");
+    // The catalog as published now, so the new one keeps every version already out.
+    let made = crate::packs::release(&engine.root, &version, &output, crate::packs::published_catalog()?)?;
+    say(json, &format!("  {}", if made.is_empty() { "none in packs/".to_string() } else { made.join(", ") }));
+
     for (computer, triple) in &computers {
         say(json, &format!("Building z3d {version} for {computer}..."));
         let program = build_program(&engine, triple, &packed.sha256, json)?;

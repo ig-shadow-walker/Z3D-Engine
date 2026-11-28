@@ -49,6 +49,18 @@ area.
   {{aaa_skills}}. For work on the game as a whole, start with `z3d-aaa-director`; it says when
   to read the others.
 
+### Packs
+
+Optional add-ons for z3d (effects, systems, assets), each with its own skill. `z3d packs`
+lists them; `z3d pack add <name>` (or a pack's URL) adds one to this game (its files, its
+skill, its code), at the newest version that works with this z3d. A
+pack adds to the game's size: ask the person first, saying what it is and its size. The
+game's packs are in z3d.toml's `[packs]`, their skills start `z3d-pack-`, and their files in
+`assets/packs/` are the pack's: copy one to change it. `z3d packs` marks z3d's own packs as
+official. Any other pack (one added by URL or file) comes from its maker: before adding it,
+tell the person who made it, where it's from and whether it has code, and add
+it only on their yes for that pack.
+
 ### Rules
 
 - Commands that install platform tools (`z3d setup android`, `z3d setup windows`) show a

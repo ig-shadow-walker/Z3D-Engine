@@ -38,6 +38,8 @@ pub mod light2d;
 pub mod particles;
 #[cfg(feature = "navigation")]
 pub mod navigation;
+#[cfg(feature = "vfx")]
+pub mod vfx;
 pub mod render;
 pub mod feel;
 pub mod saves;
@@ -131,6 +133,10 @@ impl PluginGroup for Z3dPlugins {
         plugins = plugins.add(feel::FeelPlugin);
         plugins = plugins.add(particles::ParticlesPlugin);
         plugins = plugins.add(light2d::Lighting2dPlugin);
+        #[cfg(feature = "vfx")]
+        {
+            plugins = plugins.add(vfx::VfxPlugin);
+        }
         #[cfg(feature = "navigation")]
         if let Some(table) = &self.settings.navigation {
             let physics_2d = self.settings.physics.as_ref().is_some_and(|p| p.dimensions == 2);

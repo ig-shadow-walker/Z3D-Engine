@@ -314,8 +314,9 @@ impl Project {
     /// Whether the game's `.cargo/config.toml` matches `engine`, without changing anything.
     /// Also returns the config z3d would write and how many crates it patches.
     pub fn link_state(&self, engine: &Engine) -> Result<(LinkState, String, usize)> {
-        let config = engine.cargo_config()?;
-        let patched = engine.patched_crates()?.len();
+        let packs = crate::packs::patched_crates(&self.dir);
+        let config = engine.cargo_config(&packs)?;
+        let patched = engine.patched_crates()?.len() + packs.len();
         let state = match fs::read_to_string(self.dir.join(".cargo/config.toml")) {
             Err(_) => LinkState::Missing,
             Ok(existing) if !existing.starts_with(CONFIG_HEADER) => LinkState::WrittenBySomeoneElse,
@@ -337,8 +338,9 @@ pub enum LinkState {
 }
 
 impl Engine {
-    /// The `.cargo/config.toml` that links a game to this engine.
-    pub fn cargo_config(&self) -> Result<String> {
+    /// The `.cargo/config.toml` that links a game to this engine, and to the crates of its
+    /// packs (`packs`, on this machine too).
+    pub fn cargo_config(&self, packs: &[PatchedCrate]) -> Result<String> {
         let engine = self;
         let crates = engine.patched_crates()?;
         let mut config = format!(
@@ -366,6 +368,12 @@ impl Engine {
                 krate.name,
                 toml_string(&krate.path)?
             ));
+        }
+        if !packs.is_empty() {
+            config.push_str("# The game's packs (z3d.toml's [packs]), on this machine.\n");
+        }
+        for krate in packs {
+            config.push_str(&format!("{} = {{ path = {} }}\n", krate.name, toml_string(&krate.path)?));
         }
         // Libraries compiled incrementally can't go in the shared build cache (cache.rs),
         // and Cargo compiles the engine and Bevy incrementally because they're local

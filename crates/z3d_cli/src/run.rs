@@ -100,6 +100,9 @@ pub fn prepare(json: bool) -> Result<(Project, Engine)> {
     if let Some(problem) = engine.fork_problem() {
         return Err(problem);
     }
+    // The game's packs: on this computer, and their crates in Cargo.toml (before linking,
+    // which points Cargo at them).
+    crate::packs::ensure_game(&project, json)?;
     let linked = project.link(&engine)?;
     if linked.changed && !json {
         eprintln!(

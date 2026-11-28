@@ -15,6 +15,7 @@ mod host;
 mod input;
 mod looks;
 mod new;
+mod packs;
 mod physics;
 mod release;
 mod release_build;
@@ -92,6 +93,10 @@ enum Command {
         /// and the same game also builds for computers and phones). The person decides.
         #[arg(long, value_enum, requires = "target")]
         engine: Option<WebEngine>,
+        /// Packs to add to the new game (repeat it for more): `--pack pulse`. `z3d packs` lists
+        /// them; each adds to the game's size, so it's the person's choice.
+        #[arg(long = "pack", value_name = "NAME")]
+        packs: Vec<String>,
     },
     /// Build the game in the current folder with the engine's Rust version, then start it. A
     /// three.js game opens in a browser window instead (its Vite server and Chromium).
@@ -687,6 +692,23 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// The packs z3d can add to games: optional add-ons (effects, systems, assets and the
+    /// skills that teach them), each downloaded only when a game takes it. Lists what each
+    /// is, its size, the engines it's for, and which this game has.
+    Packs {
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add, remove or update the packs of the game in the current folder, or look into one.
+    ///
+    /// A game's packs are listed in z3d.toml's [packs]. Their files go into the game (assets
+    /// under packs/<name>/, skills beside z3d's), and in Z3D games their code is built in
+    /// (src/packs.rs adds each pack's plugin).
+    Pack {
+        #[command(subcommand)]
+        action: PackAction,
+    },
     /// Connect the game in the current folder to the engine on this machine.
     ///
     /// Rewrites the game's .cargo/config.toml so z3d_engine and every Bevy crate
@@ -1164,6 +1186,133 @@ enum EngineAction {
     },
 }
 
+/// Which games a new pack is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum PackEngine {
+    Z3d,
+    Threejs,
+    Both,
+}
+
+#[derive(Subcommand)]
+enum PackAction {
+    /// Add packs to this game, with the packs they need: downloads them, copies their files
+    /// and skills in, and builds their code into the game. A pack adds to the game's size:
+    /// ask the person first.
+    ///
+    /// Each is a name from `z3d packs` (`name@0.2` asks for versions 0.2.x), a pack's archive
+    /// at a URL (checked against <URL>.sha256, or --sha256), an archive file, or a pack's
+    /// folder. z3d takes the newest version that works with this z3d, and says when a newer
+    /// one needs `z3d upgrade`.
+    Add {
+        #[arg(required = true, value_name = "NAME, URL OR FILE")]
+        names: Vec<String>,
+        /// The archive's sha256 checksum, for one URL or file without a .sha256 beside it.
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Replace pack files that were changed in this game.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take a pack out of this game: its files, skills and code. Files changed here are kept
+    /// unless --force.
+    Remove {
+        name: String,
+        /// Remove pack files that were changed in this game too.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Move this game's packs (or one) to the newest versions this z3d can use. Files changed
+    /// here are kept unless --force.
+    Update {
+        name: Option<String>,
+        /// Replace pack files that were changed in this game.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// What's in a pack (a name, URL, archive or folder): its code, files and skills for
+    /// each engine, and its versions with the z3d each needs.
+    Info {
+        name: String,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put a pack on this computer without adding it to a game (for working offline): a name
+    /// from `z3d packs`, an archive, or an archive's URL.
+    Install {
+        what: String,
+        /// The archive's sha256 checksum (otherwise read from <URL>.sha256 for a URL).
+        #[arg(long)]
+        sha256: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a new pack: a folder named after the pack, with a part for Z3D games, three.js
+    /// games or both (pack.toml, a crate or TypeScript with an example, and a skill). It needs
+    /// two things from its maker, asked for in a terminal unless given here: a description and
+    /// their name or alias.
+    New {
+        folder: PathBuf,
+        /// One sentence: what the pack adds to a game.
+        #[arg(long)]
+        description: Option<String>,
+        /// Your name or an alias, shown to everyone who adds the pack.
+        #[arg(long)]
+        author: Option<String>,
+        /// Which games it's for.
+        #[arg(long, value_enum, default_value = "both")]
+        engine: PackEngine,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check a pack before putting it out: pack.toml, the folder and the skills, then each part
+    /// compiled in a test game with this z3d (the crate in a Z3D game; the TypeScript and the
+    /// skills' samples in a three.js game). Exits with 1 if something's wrong.
+    Check {
+        #[arg(default_value = ".")]
+        folder: PathBuf,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Put new pack versions out without a z3d release: packs the engine checkout's packs (or
+    /// those named) into the newest release's catalog, and prints the upload command. A
+    /// version already out with other contents is refused (raise its version).
+    #[command(hide = true)]
+    Publish {
+        names: Vec<String>,
+        /// Folder to write them to (default: target/pack-publish/v<release>).
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pack a pack's folder into an archive, with its .sha256 beside it: host both at any
+    /// address and games take it with `z3d pack add <URL>`.
+    Build {
+        folder: PathBuf,
+        /// Folder to write it to (default: the pack's target/).
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum SetupPlatform {
     Android,
@@ -1234,7 +1383,54 @@ fn main() -> ExitCode {
     }
     let result = match command {
         Command::Link => link().map(|()| 0),
-        Command::New { path, physics, look, raytracing, target, engine } => match (target, engine) {
+        Command::Packs { json: as_json } => {
+            json = as_json;
+            packs::list(as_json)
+        }
+        Command::Pack { action } => match action {
+            PackAction::Add { names, sha256, force, json: as_json } => {
+                json = as_json;
+                packs::add(&names, sha256, force, as_json)
+            }
+            PackAction::New { folder, description, author, engine, json: as_json } => {
+                json = as_json;
+                let parts = match engine {
+                    PackEngine::Z3d => packs::Parts::Z3d,
+                    PackEngine::Threejs => packs::Parts::Threejs,
+                    PackEngine::Both => packs::Parts::Both,
+                };
+                packs::new_pack(&folder, parts, description, author, as_json)
+            }
+            PackAction::Check { folder, json: as_json } => {
+                json = as_json;
+                packs::check(&folder, as_json)
+            }
+            PackAction::Publish { names, output, json: as_json } => {
+                json = as_json;
+                packs::publish(&names, output, as_json)
+            }
+            PackAction::Remove { name, force, json: as_json } => {
+                json = as_json;
+                packs::remove(&name, force, as_json)
+            }
+            PackAction::Update { name, force, json: as_json } => {
+                json = as_json;
+                packs::update(name.as_deref(), force, as_json)
+            }
+            PackAction::Info { name, json: as_json } => {
+                json = as_json;
+                packs::info(&name, as_json)
+            }
+            PackAction::Install { what, sha256, json: as_json } => {
+                json = as_json;
+                packs::install(&what, sha256, as_json)
+            }
+            PackAction::Build { folder, output, json: as_json } => {
+                json = as_json;
+                packs::build(&folder, output, as_json)
+            }
+        },
+        Command::New { path, physics, look, raytracing, target, engine, packs } => match (target, engine) {
             (Some(Target::Web), None) => Err(
                 "A web game can be made with three.js or with Z3D's own engine, and the person decides. Ask them, with what each means:\n\
                  - three.js (`--engine threejs`): a TypeScript game; a small download that starts at once; web only (moving it to computers or phones later means rebuilding it).\n\
@@ -1242,14 +1438,14 @@ fn main() -> ExitCode {
                  Then run `z3d new <name> --target web --engine <their choice>`."
                     .into(),
             ),
-            (Some(Target::Web), Some(WebEngine::Threejs)) => threejs::new_game(&path, false),
+            (Some(Target::Web), Some(WebEngine::Threejs)) => threejs::new_game(&path, false).and_then(|code| add_new_packs(&path, &packs, code)),
             (Some(Target::Web), Some(WebEngine::Z3d)) => {
                 let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
                 match physics.engine() {
                     Some(physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) => {
                         Err("Jolt and PhysX don't run in web browsers: pick rapier (the default) or avian for a web game.".into())
                     }
-                    engine => new_game(&path, engine, look, raytracing).map(|()| 0),
+                    engine => new_game(&path, engine, look, raytracing).and_then(|()| add_new_packs(&path, &packs, 0)),
                 }
             }
             (Some(other), _) if other != Target::Web => Err(format!(
@@ -1258,7 +1454,7 @@ fn main() -> ExitCode {
             )),
             _ => {
                 let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
-                new_game(&path, physics.engine(), look, raytracing).map(|()| 0)
+                new_game(&path, physics.engine(), look, raytracing).and_then(|()| add_new_packs(&path, &packs, 0))
             }
         },
         Command::Describe { address, all, json: as_json } => {
@@ -1574,7 +1770,11 @@ fn main() -> ExitCode {
         Command::Setup { platform, accept_licenses, json: as_json } => {
             json = as_json;
             match platform {
-                None => host::setup(accept_licenses, as_json),
+                None => host::setup(accept_licenses, as_json).inspect(|code| {
+                    if *code == 0 {
+                        packs::offer_at_setup(as_json);
+                    }
+                }),
                 Some(SetupPlatform::Android) => android::setup(accept_licenses, as_json),
                 Some(SetupPlatform::Windows) => windows::setup(accept_licenses, as_json),
                 Some(SetupPlatform::Linux) => linux::setup(as_json),
@@ -1656,6 +1856,8 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
         | Command::Stop { .. }
         | Command::Call { .. }
         | Command::Skills { .. }
+        | Command::Packs { .. }
+        | Command::Pack { .. }
         | Command::Doctor { .. }
         | Command::Setup { .. }
         | Command::Toolchain { .. }
@@ -1710,6 +1912,16 @@ fn link() -> engine::Result<()> {
     println!("  Engine:    {}", engine.root.display());
     println!("  Bevy fork: {}", engine.bevy_fork.display());
     Ok(())
+}
+
+/// `z3d new --pack`: adds the packs to the game just made.
+fn add_new_packs(path: &std::path::Path, names: &[String], code: u8) -> engine::Result<u8> {
+    if names.is_empty() || code != 0 {
+        return Ok(code);
+    }
+    let dir = path.canonicalize().map_err(|e| format!("Couldn't open {}: {e}", path.display()))?;
+    let project = Project::find(&dir)?;
+    packs::add_to(&project, skills::Kind::of(&project.dir), names, None, false, false)
 }
 
 fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, look: z3d_presets::Look, raytracing: bool) -> engine::Result<()> {

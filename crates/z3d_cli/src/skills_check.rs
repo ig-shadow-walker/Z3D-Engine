@@ -232,8 +232,8 @@ fn check_block(language: &str, text: &str, problems: &mut Vec<String>) {
                 // A three.js game's settings: z3d reads only these keys.
                 let table: toml::Table = text.parse().unwrap();
                 for key in table.keys() {
-                    if !["engine", "app", "window", "web"].contains(&key.as_str()) {
-                        problems.push(format!("a three.js game's z3d.toml has no `{key}` (it has engine, [app], [window] and [web])"));
+                    if !["engine", "app", "window", "web", "packs"].contains(&key.as_str()) {
+                        problems.push(format!("a three.js game's z3d.toml has no `{key}` (it has engine, [app], [window], [web] and [packs])"));
                     }
                 }
             } else if first == "# z3d.toml" {
@@ -512,7 +512,31 @@ fn threejs_samples_typecheck() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, source).unwrap();
     }
+    // Packs' three.js code, where a game has it (src/packs/<name>/), and their skills' samples.
+    let mut pack_texts: Vec<(String, String, String)> = Vec::new();
+    for pack in repo_packs() {
+        for (to, from) in pack.files(crate::skills::Kind::Threejs) {
+            if to.starts_with("src/") {
+                let path = dir.join(&to);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::copy(&from, path).unwrap();
+            } else if to.starts_with(".agents/") && to.ends_with(".md") {
+                let text = fs::read_to_string(&from).unwrap();
+                let body = if to.ends_with("SKILL.md") { split_frontmatter(&text).map_or(String::new(), |(_, b)| b.to_string()) } else { text };
+                let skill = to.split('/').nth(2).unwrap().to_string();
+                pack_texts.push((skill, to.rsplit('/').next().unwrap().to_string(), body));
+            }
+        }
+    }
     let mut samples: Vec<(String, String)> = Vec::new();
+    for (skill, file, text) in &pack_texts {
+        let (_, blocks) = markdown_parts(text);
+        for (n, (_, code)) in blocks.iter().filter(|(l, _)| l == "ts" || l == "typescript").enumerate() {
+            let name = format!("{skill}__{}__{}.ts", file.replace(['/', '.'], "_"), n + 1);
+            fs::write(dir.join("src/game").join(&name), code).unwrap();
+            samples.push((name, format!("{skill} {file}, TypeScript sample {}", n + 1)));
+        }
+    }
     for skill in SKILLS.iter().filter(|s| s.name.starts_with("z3d-threejs-")) {
         let mut texts = vec![("SKILL.md".to_string(), split_frontmatter(skill.source).map_or("", |(_, b)| b).to_string())];
         texts.extend(skill.references.iter().map(|r| (format!("references/{}", r.name), r.source.to_string())));
@@ -542,11 +566,70 @@ fn threejs_samples_typecheck() {
         .collect();
     assert!(problems.is_empty(), "The z3d-threejs skills' TypeScript doesn't compile ({} samples):\n  {}", samples.len(), problems.join("\n  "));
     assert!(output.status.success(), "tsc failed: {text}");
-    // z3d's runtime compiles under the template's own (strict) settings, as in every game.
-    let strict = fs::read_to_string(template.join("tsconfig.json")).unwrap().replace("\"include\": [\"src\"]", "\"include\": [\"src/z3d\"]");
+    // z3d's runtime and the packs' code compile under the template's own (strict) settings, as
+    // in every game.
+    let strict = fs::read_to_string(template.join("tsconfig.json")).unwrap().replace("\"include\": [\"src\"]", "\"include\": [\"src/z3d\", \"src/packs\"]");
     fs::write(dir.join("tsconfig.runtime.json"), strict).unwrap();
     let output = Command::new(npx).args(["--no-install", "tsc", "--noEmit", "--pretty", "false", "-p", "tsconfig.runtime.json"]).current_dir(&dir).output().expect("tsc runs");
-    assert!(output.status.success(), "z3d's three.js runtime doesn't compile under the template's settings:\n{}", String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "z3d's three.js runtime or a pack's code doesn't compile under the template's settings:\n{}", String::from_utf8_lossy(&output.stdout));
+}
+
+/// The packs in the engine's checkout (packs/).
+fn repo_packs() -> Vec<crate::packs::Pack> {
+    let dir = repo_root().join("packs");
+    let mut packs: Vec<crate::packs::Pack> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.path().join(crate::packs::MANIFEST).is_file())
+        .map(|e| crate::packs::Pack::load(&e.path()).unwrap())
+        .collect();
+    packs.sort_by(|a, b| a.name().cmp(b.name()));
+    packs
+}
+
+/// The packs' skills pass the same checks as z3d's own: frontmatter, commands, and (for Z3D
+/// games) type names, which may also be the pack's own types.
+#[test]
+fn packs_skills_match_the_engine() {
+    let root = repo_root();
+    let topics: Vec<crate::docs::TopicDocs> = crate::docs::TOPICS.iter().map(|t| crate::docs::read(&root, t).unwrap()).collect();
+    let z3d_items: Vec<&crate::docs::Item> = topics.iter().flat_map(|t| t.items.iter()).collect();
+    let base = known_types();
+    let mut all_problems = Vec::new();
+    for pack in repo_packs() {
+        let mut types = base.clone();
+        if let Some(dir) = pack.crate_dir() {
+            scan_types(&dir.join("src"), &mut types);
+        }
+        for kind in pack.engines() {
+            let threejs = kind == crate::skills::Kind::Threejs;
+            for (to, from) in pack.files(kind).into_iter().filter(|(to, _)| to.starts_with(".agents/") && to.ends_with(".md")) {
+                let text = fs::read_to_string(&from).unwrap();
+                let mut problems = Vec::new();
+                let body = if to.ends_with("/SKILL.md") {
+                    let Some((front, body)) = split_frontmatter(&text) else {
+                        all_problems.push(format!("{to}: SKILL.md must start with `---` frontmatter"));
+                        continue;
+                    };
+                    let front = serde_yaml_lite::parse(front);
+                    match front.description.as_deref() {
+                        None | Some("") => problems.push("the frontmatter needs a description".into()),
+                        Some(d) if d.len() > 1024 => problems.push(format!("the description is {} characters; the limit is 1024", d.len())),
+                        _ => {}
+                    }
+                    if front.other.iter().any(|k| k == "metadata") {
+                        problems.push("the frontmatter can't have `metadata`".into());
+                    }
+                    body.to_string()
+                } else {
+                    text
+                };
+                check_body(&body, &types, &topics, &z3d_items, threejs, &mut problems);
+                all_problems.extend(problems.into_iter().map(|p| format!("the {} pack, {}: {p}", pack.name(), to.trim_start_matches(".agents/skills/"))));
+            }
+        }
+    }
+    assert!(all_problems.is_empty(), "The packs' skills don't match the engine:\n  {}", all_problems.join("\n  "));
 }
 
 /// Just enough YAML for SKILL.md frontmatter: top-level `key: value` lines.

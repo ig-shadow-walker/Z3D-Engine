@@ -43,7 +43,7 @@ pub fn releases_url() -> String {
 }
 
 /// A file of release `version`.
-fn file_url(version: &str, name: &str) -> String {
+pub(crate) fn file_url(version: &str, name: &str) -> String {
     format!("{}/download/v{version}/{name}", releases_url())
 }
 
@@ -84,7 +84,7 @@ fn checksum_from_list(version: &str, name: &str) -> Result<String> {
 }
 
 /// A small text file from a release.
-fn fetch_text(url: &str) -> Result<String> {
+pub(crate) fn fetch_text(url: &str) -> Result<String> {
     ureq::get(url)
         .call()
         .and_then(|response| response.into_body().read_to_string())
@@ -92,7 +92,7 @@ fn fetch_text(url: &str) -> Result<String> {
 }
 
 /// The newest released version.
-fn latest_version() -> Result<semver::Version> {
+pub(crate) fn latest_version() -> Result<semver::Version> {
     let url = format!("{}/latest/download/z3d-version.txt", releases_url());
     let text = fetch_text(&url)?;
     semver::Version::parse(text.trim()).map_err(|e| format!("{url} doesn't hold a version ({e})."))

@@ -27,6 +27,9 @@ physx = ["z3d_physics/physx"]
 # WorldAssetRoot), the toon look. z3d turns it
 # on unless z3d.toml's [render] says `3d = false` (2D games), which makes those games smaller.
 3d = ["bevy/3d_bevy_render", "bevy/bevy_world_serialization"]
+# Effect systems for big visual effects (src/vfx): the effect particle pool, effect lights, the
+# camera's flash. Packs with such effects turn it on for the games that take them.
+vfx = ["3d"]
 # Raytraced lighting (Bevy Solari), for `raytracing = true`. z3d turns it on when z3d.toml's
 # [render] turns raytracing on (at any level), so other games don't build it in.
 raytraced = ["3d", "bevy/bevy_solari"]

@@ -245,6 +245,9 @@ fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<
         fs::write(&target, contents)
             .map_err(|e| format!("Couldn't write {}: {e}", target.display()))?;
     }
+    // The packs' plugins (none yet; `z3d pack add` rewrites it).
+    let packs = dir.join(crate::packs::PACKS_RS);
+    fs::write(&packs, crate::packs::packs_rs(&[])).map_err(|e| format!("Couldn't write {}: {e}", packs.display()))?;
     // Instructions for coding agents: AGENTS.md and the skills.
     crate::skills::write_new(dir, &crate::export::title_case(name))
 }
