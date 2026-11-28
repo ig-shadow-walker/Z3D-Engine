@@ -27,6 +27,7 @@ mod simulator;
 mod skills;
 mod threejs;
 mod web;
+mod zetta;
 #[cfg(test)]
 mod skills_check;
 mod toolchain;
@@ -93,7 +94,7 @@ enum Command {
         /// and the same game also builds for computers and phones). The person decides.
         #[arg(long, value_enum, requires = "target")]
         engine: Option<WebEngine>,
-        /// Packs to add to the new game (repeat it for more): `--pack pulse`. `z3d packs` lists
+        /// Packs to add to the new game (repeat it for more): `--pack elements`. `z3d packs` lists
         /// them; each adds to the game's size, so it's the person's choice.
         #[arg(long = "pack", value_name = "NAME")]
         packs: Vec<String>,
@@ -714,6 +715,19 @@ enum Command {
     /// Rewrites the game's .cargo/config.toml so z3d_engine and every Bevy crate
     /// resolve to the engine and its Bevy fork here.
     Link,
+    /// Connect the engine to an optional service: `z3d connect zetta` signs in to a Zetta 3D
+    /// account in the browser (or with --api-key), so agents can make 3D models, pictures and
+    /// textures for games with `z3d zetta`. Nothing else needs it.
+    Connect(zetta::cli::ConnectArgs),
+    /// Disconnect from a service: forgets its sign-in on this computer.
+    Disconnect(zetta::cli::DisconnectArgs),
+    /// The optional services the engine is connected to (Zetta 3D), and whether they work.
+    Connections(zetta::cli::ConnectionsArgs),
+    /// Zetta 3D: make 3D models from text, pictures or views, refine them (retopology, parts, UVs,
+    /// texturing, rigging, formats), make and edit pictures for concepts and references, use the
+    /// person's library and pipelines, and bring models into the game. Needs
+    /// `z3d connect zetta`; paid steps show their price first and need --yes or --max-credits.
+    Zetta(zetta::cli::ZettaArgs),
 }
 
 /// Which colliders a ray, cast or overlap test finds.
@@ -1378,11 +1392,21 @@ fn main() -> ExitCode {
     release::remove_old_program();
     let mut json = false;
     let command = Cli::parse().command;
+    // The engine's connections work in any folder, for either engine, with their own output.
+    let command = match command {
+        Command::Connect(args) => return ExitCode::from(zetta::cli::connect(args)),
+        Command::Disconnect(args) => return ExitCode::from(zetta::cli::disconnect(args)),
+        Command::Connections(args) => return ExitCode::from(zetta::cli::connections(args)),
+        Command::Zetta(args) => return ExitCode::from(zetta::cli::run(args)),
+        other => other,
+    };
     if let Some((result, json)) = threejs_command(&command) {
         return finish(result, json);
     }
     let result = match command {
         Command::Link => link().map(|()| 0),
+        // Handled above, before anything else.
+        Command::Connect(_) | Command::Disconnect(_) | Command::Connections(_) | Command::Zetta(_) => unreachable!(),
         Command::Packs { json: as_json } => {
             json = as_json;
             packs::list(as_json)
@@ -1864,7 +1888,11 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
         | Command::Engine { .. }
         | Command::Upgrade { .. }
         | Command::Release { .. }
-        | Command::Docs { .. } => None,
+        | Command::Docs { .. }
+        | Command::Connect(_)
+        | Command::Disconnect(_)
+        | Command::Connections(_)
+        | Command::Zetta(_) => None,
         Command::Physics { json, .. } => refuse("`z3d physics`", *json),
         Command::Look { json, .. } => refuse("`z3d look`", *json),
         Command::Render { json, .. } => refuse("`z3d render`", *json),

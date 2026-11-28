@@ -32,6 +32,14 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 lzma-rust2 = { workspace = true }
 image = { workspace = true }
+# Reads and writes pipeline recipes (`z3d zetta pipeline create|draft|get`), which are YAML as the
+# zetta CLI writes them. A maintained fork of serde_yaml.
+serde_norway = "0.9"
+
+# The Zetta 3D sign-in in the system keychain (macOS Keychain, Windows Credential Manager); Linux
+# keeps it in a 0600 file instead.
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

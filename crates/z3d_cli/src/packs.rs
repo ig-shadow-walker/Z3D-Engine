@@ -2149,10 +2149,15 @@ mod tests {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs")
     }
 
+    /// Packs only the tests use: `pulse`, small, with every part (not one of z3d's packs).
+    fn fixture_packs() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/packs")
+    }
+
     #[test]
     fn the_engines_packs_load() {
         let packs = folder_packs(&repo_packs()).unwrap();
-        assert!(packs.iter().any(|p| p.name() == "pulse"));
+        assert!(packs.iter().any(|p| p.name() == "elements"));
         for pack in &packs {
             pack.fits_this_z3d().unwrap();
             assert!(!pack.files(pack.engines()[0]).is_empty(), "{}", pack.name());
@@ -2189,7 +2194,7 @@ mod tests {
 
     #[test]
     fn files_land_in_the_game_and_edits_are_kept() {
-        let pulse = Pack::load(&repo_packs().join("pulse")).unwrap();
+        let pulse = Pack::load(&fixture_packs().join("pulse")).unwrap();
         let files = pulse.files(Kind::Z3d);
         assert!(files.iter().any(|(to, _)| to == "assets/packs/pulse/ring.png"));
         assert!(files.iter().any(|(to, _)| to == ".agents/skills/z3d-pack-pulse/SKILL.md"));
@@ -2218,7 +2223,7 @@ mod tests {
 
     #[test]
     fn the_list_and_crates_follow_the_packs() {
-        let pulse = Pack::load(&repo_packs().join("pulse")).unwrap();
+        let pulse = Pack::load(&fixture_packs().join("pulse")).unwrap();
         let settings = "name = \"x\"\n\n[window]\nwidth = 640 # wide\n";
         let entry = |version: &str| Listed { version: version.into(), hosted: None };
         let with = with_listed(settings, &BTreeMap::from([("pulse".to_string(), entry("0.1.0"))])).unwrap();
@@ -2265,17 +2270,17 @@ mod tests {
     #[test]
     fn archives_unpack_to_the_same_pack() {
         let out = scratch("out");
-        let (archive, listing) = pack_archive(&repo_packs().join("pulse"), &out, true).unwrap();
+        let (archive, listing) = pack_archive(&fixture_packs().join("pulse"), &out, true).unwrap();
         assert_eq!(listing.file, "z3d-pack-pulse-0.1.0.tar.gz");
         assert!(out.join("z3d-pack-pulse-0.1.0.tar.gz.sha256").is_file());
         // Packing again gives the same archive (fixed times and owners).
-        let (_, again) = pack_archive(&repo_packs().join("pulse"), &scratch("out2"), false).unwrap();
+        let (_, again) = pack_archive(&fixture_packs().join("pulse"), &scratch("out2"), false).unwrap();
         assert_eq!(listing.sha256, again.sha256);
         let incoming = out.join("incoming");
         download::unpack(&archive, &incoming).unwrap();
         let unpacked = Pack::load(&incoming.join("pulse-0.1.0")).unwrap();
         assert_eq!(unpacked.version(), "0.1.0");
-        assert_eq!(unpacked.files(Kind::Z3d).len(), Pack::load(&repo_packs().join("pulse")).unwrap().files(Kind::Z3d).len());
+        assert_eq!(unpacked.files(Kind::Z3d).len(), Pack::load(&fixture_packs().join("pulse")).unwrap().files(Kind::Z3d).len());
         let _ = fs::remove_dir_all(&out);
     }
 
@@ -2286,12 +2291,12 @@ mod tests {
         let _ = fs::remove_dir_all(&out);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let made = release(&root, env!("CARGO_PKG_VERSION"), &out, Vec::new()).unwrap();
-        assert!(made.contains(&"pulse 0.1.0 (new)".to_string()), "{made:?}");
+        assert!(made.contains(&"elements 0.1.0 (new)".to_string()), "{made:?}");
         let catalog: Catalog = toml::from_str(&fs::read_to_string(out.join(CATALOG)).unwrap()).unwrap();
-        let pulse = catalog.packs.iter().find(|l| l.name == "pulse").unwrap();
-        assert_eq!(pulse.release, env!("CARGO_PKG_VERSION"));
-        assert_eq!(pulse.engines, ["z3d", "threejs"]);
-        assert_eq!(crate::bundle::sha256_of(&out.join(&pulse.file)).unwrap(), pulse.sha256);
+        let elements = catalog.packs.iter().find(|l| l.name == "elements").unwrap();
+        assert_eq!(elements.release, env!("CARGO_PKG_VERSION"));
+        assert_eq!(elements.engines, ["z3d", "threejs"]);
+        assert_eq!(crate::bundle::sha256_of(&out.join(&elements.file)).unwrap(), elements.sha256);
     }
 
     #[test]
@@ -2335,9 +2340,9 @@ mod tests {
     fn requests_name_where_a_pack_comes_from() {
         assert!(matches!(parse_request("https://example.com/p.tar.gz").unwrap(), Request::Url(_)));
         assert!(matches!(parse_request("pulse@0.1").unwrap(), Request::Named(_, Some(_))));
-        assert!(matches!(parse_request(repo_packs().join("pulse").to_str().unwrap()).unwrap(), Request::Folder(_)));
+        assert!(matches!(parse_request(fixture_packs().join("pulse").to_str().unwrap()).unwrap(), Request::Folder(_)));
         assert!(parse_request("Not A Pack").is_err());
-        let a = repo_packs().join("pulse");
+        let a = fixture_packs().join("pulse");
         assert!(same_files(&a, &a));
         assert!(!same_files(&a, &a.join("z3d")));
     }
@@ -2374,7 +2379,7 @@ mod tests {
 
     #[test]
     fn uses_are_found() {
-        let pulse = Pack::load(&repo_packs().join("pulse")).unwrap();
+        let pulse = Pack::load(&fixture_packs().join("pulse")).unwrap();
         let game = scratch("uses");
         fs::create_dir_all(game.join("assets/scenes")).unwrap();
         fs::create_dir_all(game.join("src")).unwrap();

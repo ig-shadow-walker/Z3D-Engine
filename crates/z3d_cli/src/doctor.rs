@@ -85,7 +85,7 @@ impl Check {
 
 #[derive(Debug)]
 pub struct Section {
-    /// `engine`, `rust`, `game`, or an export target such as `ios`.
+    /// `engine`, `rust`, `game`, `connections`, or an export target such as `ios`.
     pub id: &'static str,
     pub title: String,
     pub checks: Vec<Check>,
@@ -132,6 +132,7 @@ fn collect(only: Option<Target>) -> Vec<Section> {
     if let Some(game) = engine.as_ref().and_then(game_section) {
         sections.push(game);
     }
+    sections.push(connections_section());
     for target in ALL_TARGETS {
         if only.is_none_or(|t| t == target) {
             sections.push(target_section(target, &rust, engine.as_ref()));
@@ -260,6 +261,15 @@ fn game_section(engine: &Engine) -> Option<Section> {
         Err(message) => Check::missing("Linked to the engine", message),
     };
     Some(Section { id: "game", title: format!("Game: {}", project.name), checks: vec![check] })
+}
+
+/// The optional services the engine can use (no network: only whether one is set up).
+fn connections_section() -> Section {
+    let check = match crate::zetta::login::status_value(None, false) {
+        Ok(v) if v["connected"] == true => Check::ok("Zetta 3D", Some(format!("connected as {}", v["email"].as_str().unwrap_or("your account")))),
+        _ => Check::optional("Zetta 3D", "optional: lets agents make 3D models, pictures and textures for games", "z3d connect zetta"),
+    };
+    Section { id: "connections", title: "Connections".into(), checks: vec![check] }
 }
 
 // ---------- Export targets ----------

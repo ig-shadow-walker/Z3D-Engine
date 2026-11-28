@@ -21,12 +21,12 @@ packs every one into the release and lists it in the catalog (`packs.toml`).
     skills/<skill>/
 ```
 
-A pack has a z3d/ folder, a threejs/ folder, or both. `pulse/` uses every part.
+A pack has a z3d/ folder, a threejs/ folder, or both. `elements/` uses every part.
 `z3d pack new <folder>` writes a working one to start from.
 
 ```toml
 # pack.toml
-name = "pulse"              # lowercase letters, digits and dashes (the folder's name)
+name = "embers"             # lowercase letters, digits and dashes (the folder's name)
 description = "One sentence: what it adds to a game."
 author = "Zetta 3D"         # the maker's name or an alias
 version = "0.1.0"           # the crate's version must be the same
@@ -83,7 +83,7 @@ There's no registry and nothing to host for anyone else's packs:
 
 ## Where packs come from
 
-- **z3d's catalog**, in z3d's newest release. Games add packs by name: `z3d pack add pulse`.
+- **z3d's catalog**, in z3d's newest release. Games add packs by name: `z3d pack add elements`.
   The packs here go into it with `z3d release`, or between releases with `z3d pack publish`.
   That packs the new versions into the newest release's catalog and prints the
   `gh release upload` command. It uploads nothing.

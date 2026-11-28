@@ -59,7 +59,8 @@ macro_rules! skills {
 
 /// Every skill, in the order AGENTS.md lists them: the engine's areas, then the families of
 /// game-making craft (`z3d-aaa-*`: 3D games at a premium bar), then three.js games' own
-/// (`z3d-threejs-*`, the only ones a three.js game gets).
+/// (`z3d-threejs-*`), then the ones both kinds of game get: the Zetta 3D connection
+/// (`z3d-zetta`) and designing assets before making them (`z3d-concept-*`).
 pub const SKILLS: &[Skill] = skills![
     "z3d-project",
     "z3d-scenes",
@@ -91,6 +92,11 @@ pub const SKILLS: &[Skill] = skills![
     "z3d-threejs-ui" ["ui-patterns.md"],
     "z3d-threejs-audio",
     "z3d-threejs-qa" ["evidence.md", "debug.md"],
+    "z3d-zetta" ["generating.md", "refining.md", "images.md", "library.md", "pipelines.md", "account-errors.md"],
+    "z3d-concept-style",
+    "z3d-concept-character",
+    "z3d-concept-environment",
+    "z3d-concept-prop",
 ];
 
 /// The files z3d writes for a skill, relative to its folder: SKILL.md, then its references and
@@ -120,9 +126,10 @@ impl Kind {
         if crate::threejs::is_game(dir) { Kind::Threejs } else { Kind::Z3d }
     }
 
-    /// Whether a game of this kind gets `skill`.
+    /// Whether a game of this kind gets `skill`. The Zetta 3D connection and the concept skills
+    /// (`z3d-zetta`, `z3d-concept-*`) work the same in both kinds of game, so both get them.
     fn has(self, skill: &Skill) -> bool {
-        skill.name.starts_with("z3d-threejs-") == (self == Kind::Threejs)
+        shared(skill.name) || skill.name.starts_with("z3d-threejs-") == (self == Kind::Threejs)
     }
 
     fn template(self) -> &'static str {
@@ -131,6 +138,11 @@ impl Kind {
             Kind::Threejs => THREEJS_AGENTS_TEMPLATE,
         }
     }
+}
+
+/// A skill both kinds of game get: designing assets and making them with Zetta 3D.
+pub fn shared(name: &str) -> bool {
+    name == "z3d-zetta" || name.starts_with("z3d-concept-")
 }
 
 /// The skills a game of `kind` gets.
@@ -232,11 +244,14 @@ fn agents_block(kind: Kind) -> String {
     let start = template.find(START).expect("the template has a start marker");
     let end = template.find(END).expect("the template has an end marker") + END.len();
     let block = &template[start..end];
-    let list = |aaa: bool| -> String {
-        let names: Vec<String> = skills_for(kind).filter(|s| s.name.starts_with("z3d-aaa-") == aaa).map(|s| format!("`{}`", s.name)).collect();
+    let list = |keep: &dyn Fn(&str) -> bool| -> String {
+        let names: Vec<String> = skills_for(kind).filter(|s| keep(s.name)).map(|s| format!("`{}`", s.name)).collect();
         names.join(", ")
     };
-    let block = block.replace("{{skills}}", &list(false)).replace("{{aaa_skills}}", &list(true));
+    let block = block
+        .replace("{{skills}}", &list(&|n| !n.starts_with("z3d-aaa-") && !shared(n)))
+        .replace("{{aaa_skills}}", &list(&|n| n.starts_with("z3d-aaa-")))
+        .replace("{{concept_skills}}", &list(&|n| n.starts_with("z3d-concept-")));
     // The start marker records the version and a hash of the block.
     let first_line_end = block.find('\n').unwrap_or(block.len());
     let unsigned = format!("<!-- z3d:start {} hash: -->{}", version(), &block[first_line_end..]);
@@ -592,6 +607,9 @@ mod tests {
             assert_eq!(agents_state(&agents, kind).1, State::Current);
             assert_eq!(agents_state(&agents.replace("The loop", "Loop"), kind).1, State::Edited, "{kind:?}");
             assert!(!agents.contains("{{"), "{kind:?}");
+            // Both kinds of game get the Zetta 3D and concept skills, listed in their own section.
+            assert!(agents.contains("`z3d-concept-character`") && agents.contains("`z3d-zetta`"), "{kind:?}");
+            assert!(skills_for(kind).any(|s| s.name == "z3d-zetta") && skills_for(kind).any(|s| s.name == "z3d-concept-prop"), "{kind:?}");
         }
     }
 
