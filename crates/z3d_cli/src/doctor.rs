@@ -132,7 +132,10 @@ fn collect(only: Option<Target>) -> Vec<Section> {
     if let Some(game) = engine.as_ref().and_then(game_section) {
         sections.push(game);
     }
-    sections.push(connections_section());
+    // The optional services belong to the whole report, not to a check of one export target.
+    if only.is_none() {
+        sections.push(connections_section());
+    }
     for target in ALL_TARGETS {
         if only.is_none_or(|t| t == target) {
             sections.push(target_section(target, &rust, engine.as_ref()));
@@ -267,9 +270,17 @@ fn game_section(engine: &Engine) -> Option<Section> {
 fn connections_section() -> Section {
     let check = match crate::zetta::login::status_value(None, false) {
         Ok(v) if v["connected"] == true => Check::ok("Zetta 3D", Some(format!("connected as {}", v["email"].as_str().unwrap_or("your account")))),
-        _ => Check::optional("Zetta 3D", "optional: lets agents make 3D models, pictures and textures for games", "z3d connect zetta"),
+        _ => Check::optional("Zetta 3D", "optional, recommended: lets agents make 3D models, pictures and textures for games", "z3d connect zetta"),
     };
-    Section { id: "connections", title: "Connections".into(), checks: vec![check] }
+    let mut checks = vec![check];
+    // The own-key alternatives show only once someone has connected one: Zetta 3D is the one suggested.
+    for provider in crate::providers::Provider::ALL {
+        let v = crate::providers::status_value(provider, false);
+        if v["connected"] == true {
+            checks.push(Check::ok(provider.name(), Some(format!("connected with your key {}", v["key"].as_str().unwrap_or("")))));
+        }
+    }
+    Section { id: "connections", title: "Connections".into(), checks }
 }
 
 // ---------- Export targets ----------

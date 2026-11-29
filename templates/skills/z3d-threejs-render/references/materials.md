@@ -16,6 +16,25 @@ Metal and glossy surfaces look flat grey without an environment to reflect. Set 
 z3d-threejs-render's SKILL.md has it (`PMREMGenerator` with `RoomEnvironment`, then
 `scene.environmentIntensity`). One bake at start, nearly free each frame.
 
+## Textures
+
+Load material pictures with z3d's `setMaps` (in `src/z3d/textures.ts`): colour pictures as sRGB,
+normal, roughness, metalness and occlusion pictures as raw numbers. A picture packing several
+maps takes a channel list after `#` (the material reads those channels in its shader):
+
+```ts
+import * as THREE from "three/webgpu";
+import { setMaps } from "../z3d";
+
+const rock = new THREE.MeshStandardNodeMaterial({ roughness: 1 });
+setMaps(rock, {
+  map: "textures/rock_alb_ht.png",
+  normalMap: "textures/rock_nrm_rgh.png",                 // OpenGL normal, +Y up
+  roughnessMap: "textures/rock_nrm_rgh.png#roughness=a",  // roughness in the alpha (Terrain3D)
+});
+// An ORM picture: aoMap: "textures/crate_orm.png#occlusion=r,roughness=g,metallic=b"
+```
+
 ## Surfaces by role
 
 Tune `color` to the palette; tell roles apart by roughness and metalness, not hue alone. Plain

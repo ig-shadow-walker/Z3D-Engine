@@ -266,6 +266,7 @@ unsafe extern "C" {
     fn zp_shape_cylinder(half_height: f32, radius: f32, density: f32) -> *mut RawShape;
     fn zp_shape_convex_hull(points: *const f32, count: u32, density: f32, error: *mut c_char, error_len: u32) -> *mut RawShape;
     fn zp_shape_mesh(vertices: *const f32, vertex_count: u32, triangles: *const u32, triangle_count: u32, error: *mut c_char, error_len: u32) -> *mut RawShape;
+    fn zp_shape_heightfield(heights: *const f32, holes: *const u8, columns: u32, rows: u32, sx: f32, sy: f32, sz: f32, error: *mut c_char, error_len: u32) -> *mut RawShape;
     fn zp_shape_scaled(shape: *const RawShape, sx: f32, sy: f32, sz: f32) -> *mut RawShape;
     fn zp_shape_compound(shapes: *const *const RawShape, positions: *const f32, rotations: *const f32, count: u32, error: *mut c_char, error_len: u32) -> *mut RawShape;
     fn zp_shape_release(shape: *mut RawShape);
@@ -363,6 +364,27 @@ impl Shape {
         // SAFETY: the pointers cover the given counts; the error buffer's length is given.
         let raw = unsafe {
             zp_shape_mesh(vertices.as_ptr().cast(), vertices.len() as u32, triangles.as_ptr().cast(), triangles.len() as u32, error.as_mut_ptr(), error.len() as u32)
+        };
+        made(raw, &error)
+    }
+
+    /// Ground from a grid of heights: `columns` samples along X by `rows` along Z, row after
+    /// row (`heights[row * columns + column]`), centred in X and Z. `scale` is the distance
+    /// between samples (X and Z) and what heights are multiplied by (Y). `holes` is empty, or
+    /// one per sample: a hole takes away every triangle it's a corner of. Each square between
+    /// four samples is split along the diagonal from (column, row) to (column + 1, row + 1).
+    /// PhysX keeps heights as 16-bit steps: each is within a 65535th of the height range.
+    pub fn heightfield(heights: &[f32], holes: &[bool], columns: u32, rows: u32, scale: [f32; 3]) -> Result<Shape, String> {
+        let samples = columns as usize * rows as usize;
+        if columns < 2 || rows < 2 || heights.len() != samples || !(holes.is_empty() || holes.len() == samples) {
+            return Err(format!("{columns} by {rows} samples need at least 2 a side, and that many heights (and holes, if any)"));
+        }
+        let holes = if holes.is_empty() { std::ptr::null() } else { holes.as_ptr().cast::<u8>() };
+        let mut error = [0 as c_char; 256];
+        // SAFETY: `heights` (and `holes`, when not null; a bool is a byte of 0 or 1) cover
+        // `columns * rows` samples, checked above; the error buffer's length is given.
+        let raw = unsafe {
+            zp_shape_heightfield(heights.as_ptr(), holes, columns, rows, scale[0], scale[1], scale[2], error.as_mut_ptr(), error.len() as u32)
         };
         made(raw, &error)
     }

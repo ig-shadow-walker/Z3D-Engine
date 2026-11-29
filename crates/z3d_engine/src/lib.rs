@@ -38,6 +38,8 @@ pub mod light2d;
 pub mod particles;
 #[cfg(feature = "navigation")]
 pub mod navigation;
+#[cfg(feature = "terrain")]
+pub mod terrain;
 #[cfg(feature = "vfx")]
 pub mod vfx;
 pub mod render;
@@ -128,6 +130,11 @@ impl PluginGroup for Z3dPlugins {
         #[cfg(not(feature = "agent"))]
         let adjust = true;
         plugins = plugins.add(render::RenderPresetsPlugin { config: render, adjust });
+        // Textures blend between their mipmaps and stay sharp at glancing angles (16x
+        // anisotropic filtering); a look with `textures = "sharp"` sets its own sampling.
+        plugins = plugins.set(bevy::image::ImagePlugin {
+            default_sampler: bevy::image::ImageSamplerDescriptor { anisotropy_clamp: 16, ..bevy::image::ImageSamplerDescriptor::linear() },
+        });
         plugins = plugins.add(text::TextPlugin { settings: self.settings.text.clone() });
         plugins = plugins.add(animation::AnimationPlugin);
         plugins = plugins.add(feel::FeelPlugin);
@@ -142,6 +149,14 @@ impl PluginGroup for Z3dPlugins {
             let physics_2d = self.settings.physics.as_ref().is_some_and(|p| p.dimensions == 2);
             match navigation::NavConfig::from_table(table, physics_2d) {
                 Ok(config) => plugins = plugins.add(navigation::NavigationPlugin { config }),
+                Err(e) => error!("z3d.toml: {e}"),
+            }
+        }
+        #[cfg(feature = "terrain")]
+        {
+            let table = self.settings.terrain.clone().unwrap_or_default();
+            match terrain::TerrainConfig::from_table(&table) {
+                Ok(config) => plugins = plugins.add(terrain::TerrainPlugin { config }),
                 Err(e) => error!("z3d.toml: {e}"),
             }
         }

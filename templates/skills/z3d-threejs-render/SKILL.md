@@ -52,7 +52,9 @@ Read art.md before saying anything is premium.
    }
    ```
 2. Light that models shapes: a key light with shadows, sky fill, and environment light for
-   reflections:
+   reflections. Outdoors, z3d's `setSky(game.scene, { sky, horizon, ground, intensity })` is the
+   sky fill, the reflections and the background in one (as the engine's `SkyLight`), in place of
+   the hemisphere light and room environment below. Indoors:
    ```ts
    import * as THREE from "three/webgpu";
    import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";

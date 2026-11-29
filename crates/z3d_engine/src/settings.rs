@@ -75,6 +75,8 @@ pub struct Settings {
     pub text: crate::text::TextSettings,
     /// Navigation meshes and agents (see `crate::navigation`; z3d builds it in when this is there).
     pub navigation: Option<toml::Table>,
+    /// Terrain (see `crate::terrain`; z3d builds it in when this is there).
+    pub terrain: Option<toml::Table>,
     /// How z3d builds exported games (z3d reads it; the game doesn't need it).
     pub export: Option<toml::Table>,
     /// The packs the game uses (z3d reads it; each pack's plugin is in the game's src/packs.rs).
@@ -117,6 +119,10 @@ impl Settings {
         if let Some(table) = &settings.navigation {
             let physics_2d = settings.physics.as_ref().is_some_and(|p| p.dimensions == 2);
             crate::navigation::NavConfig::from_table(table, physics_2d).map_err(|e| format!("z3d.toml: {e}"))?;
+        }
+        #[cfg(feature = "terrain")]
+        if let Some(table) = &settings.terrain {
+            crate::terrain::TerrainConfig::from_table(table).map_err(|e| format!("z3d.toml: {e}"))?;
         }
         Ok(settings)
     }

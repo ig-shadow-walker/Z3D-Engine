@@ -25,9 +25,11 @@ mod reflection;
 mod settings;
 mod simulator;
 mod skills;
+mod terrain;
 mod threejs;
 mod web;
 mod zetta;
+mod providers;
 #[cfg(test)]
 mod skills_check;
 mod toolchain;
@@ -48,7 +50,7 @@ use engine::{Engine, Project};
     name = "z3d",
     version,
     about = "Create, run and export Z3D games, and three.js web games.",
-    after_help = "In a three.js game (z3d.toml: engine = \"threejs\") these work: new, run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, call and skills. The others are Z3D's engine's and say so."
+    after_help = "In a three.js game (z3d.toml: engine = \"threejs\") these work: new, run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, call, skills, and terrain new, generate, import, export, info and map. The others are Z3D's engine's and say so."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -307,6 +309,21 @@ enum Command {
     Nav {
         #[command(subcommand)]
         action: Option<NavCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// The game's terrain: make one (`z3d terrain new hills`), generate it from its recipe
+    /// (`z3d terrain generate`), see it from above (`z3d terrain map height`), and sculpt and
+    /// paint it in the running game (`z3d terrain raise 10,20 --size 30`, `z3d terrain paint
+    /// 0,0 --texture 2`), then `z3d terrain save`. With no command: the running game's terrain.
+    Terrain {
+        #[command(subcommand)]
+        action: Option<TerrainCommand>,
+        /// Which terrain: its name in assets/terrain/ (public/terrain/ in a three.js game), or a
+        /// path in assets/ with a slash (default: the only one, or the first in the running game).
+        #[arg(long, global = true)]
+        terrain: Option<String>,
         /// Print one JSON object on stdout.
         #[arg(long, global = true)]
         json: bool,
@@ -728,6 +745,12 @@ enum Command {
     /// person's library and pipelines, and bring models into the game. Needs
     /// `z3d connect zetta`; paid steps show their price first and need --yes or --max-credits.
     Zetta(zetta::cli::ZettaArgs),
+    /// Meshy (meshy.ai), with the person's own Meshy API key (`z3d connect meshy`): an alternative
+    /// to Zetta 3D for making 3D models, textures and pictures. Paid steps show their price first.
+    Meshy(providers::meshy::MeshyArgs),
+    /// Tripo (tripo3d.ai), with the person's own Tripo API key (`z3d connect tripo`): an alternative
+    /// to Zetta 3D for making 3D models. Paid steps show their price first.
+    Tripo(providers::tripo::TripoArgs),
 }
 
 /// Which colliders a ray, cast or overlap test finds.
@@ -999,6 +1022,299 @@ enum AudioCommand {
     Mute { bus: String },
     /// Unmute a bus (or `master`).
     Unmute { bus: String },
+}
+
+/// A brush stroke's place and brush.
+#[derive(clap::Args, Debug)]
+struct TerrainBrush {
+    /// Where: x,z in metres (x,y,z for a slope's end, to give its height), or an entity's
+    /// address.
+    #[arg(allow_hyphen_values = true)]
+    at: String,
+    /// Carry the stroke on through these points too (repeat it: --to 20,0 --to 40,10); a slope
+    /// ends at the last.
+    #[arg(long, allow_hyphen_values = true, value_name = "X,Z")]
+    to: Vec<String>,
+    /// The brush's width in metres (default 10).
+    #[arg(long)]
+    size: Option<f32>,
+    /// How much each dab does: metres for raise and lower, 0-1 for the rest.
+    #[arg(long)]
+    strength: Option<f32>,
+    /// How much of the brush's radius fades out, 0 (hard edge) to 1 (default 0.5).
+    #[arg(long)]
+    falloff: Option<f32>,
+    /// Reshapes the brush's strength: below 1 fattens it, above thins it (0.1-2).
+    #[arg(long)]
+    gamma: Option<f32>,
+    /// circle (default), square, or a brush picture's name (`z3d pack add terrain` adds
+    /// Terrain3D's: hill1, mountain2, peak1, stones, ...).
+    #[arg(long)]
+    brush: Option<String>,
+    /// Turns the brush, in degrees.
+    #[arg(long, allow_hyphen_values = true)]
+    angle: Option<f32>,
+    /// A random turn for each dab, 0-1.
+    #[arg(long)]
+    spin: Option<f32>,
+    /// A random move for each dab, 0-1 of the brush's radius.
+    #[arg(long)]
+    jitter: Option<f32>,
+    /// Only change ground whose slope is in this range of degrees: min,max (like 0,30).
+    #[arg(long, value_name = "MIN,MAX")]
+    slope: Option<String>,
+    /// Dabs at each point (default 1).
+    #[arg(long)]
+    repeat: Option<u32>,
+    /// Metres between dabs along a stroke (default: a quarter of the size).
+    #[arg(long)]
+    spacing: Option<f32>,
+    /// The seed for spin and jitter.
+    #[arg(long)]
+    seed: Option<u64>,
+}
+
+#[derive(Subcommand)]
+enum TerrainCommand {
+    /// One point of the running game's terrain: height, slope, textures, colour (x,z).
+    At {
+        #[arg(allow_hyphen_values = true)]
+        place: String,
+    },
+    /// Raise the ground under the brush (by --strength metres at its middle, default 1).
+    Raise {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        /// Don't add regions where the brush goes past the terrain's edge.
+        #[arg(long)]
+        no_new_regions: bool,
+    },
+    /// Lower the ground under the brush.
+    Lower {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        no_new_regions: bool,
+    },
+    /// Smooth the ground under the brush.
+    Smooth {
+        #[command(flatten)]
+        brush: TerrainBrush,
+    },
+    /// Flatten the ground to the height under the first point (or --height).
+    Flatten {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long, allow_hyphen_values = true)]
+        height: Option<f32>,
+    },
+    /// Move the ground towards a height in metres.
+    Height {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long, allow_hyphen_values = true)]
+        height: f32,
+    },
+    /// A ramp from a point to --to (x,z, or x,y,z to give their heights), as wide as the brush.
+    Slope {
+        #[command(flatten)]
+        brush: TerrainBrush,
+    },
+    /// Paint a ground texture (its id).
+    Paint {
+        #[arg(long)]
+        texture: u32,
+        /// replace (default: the texture alone), spray (blend it in), erase (blend it out) or
+        /// smooth (soften blends).
+        #[arg(long)]
+        mode: Option<String>,
+        /// The texture's turn in degrees (22.5° steps).
+        #[arg(long)]
+        uv_angle: Option<f32>,
+        /// The texture's scale change in percent: -60 to 80, in steps of 20.
+        #[arg(long, allow_hyphen_values = true)]
+        uv_scale: Option<f32>,
+        #[command(flatten)]
+        brush: TerrainBrush,
+    },
+    /// Paint a colour onto the ground: r,g,b from 0 to 1, or #rrggbb.
+    Color {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        color: Option<String>,
+        /// Back towards white (no tint).
+        #[arg(long)]
+        erase: bool,
+        /// Soften colour edges.
+        #[arg(long)]
+        smooth: bool,
+        /// Only where this texture shows.
+        #[arg(long)]
+        on_texture: Option<u32>,
+    },
+    /// Make the ground wet and shiny (--wetness 0-1, default 1); --erase dries it.
+    Wetness {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        wetness: Option<f32>,
+        #[arg(long)]
+        erase: bool,
+        #[arg(long)]
+        smooth: bool,
+        #[arg(long)]
+        on_texture: Option<u32>,
+    },
+    /// Change the ground's roughness: -1 (shiny) to 1 (rough); --erase puts it back.
+    Roughness {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long, allow_hyphen_values = true)]
+        roughness: Option<f32>,
+        #[arg(long)]
+        erase: bool,
+        #[arg(long)]
+        smooth: bool,
+        #[arg(long)]
+        on_texture: Option<u32>,
+    },
+    /// Cut holes in the ground (caves, tunnels); --erase fills them.
+    Hole {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        erase: bool,
+    },
+    /// Mark ground walkable for navigation; --erase unmarks it.
+    Nav {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        erase: bool,
+    },
+    /// Let the autoshader pick textures by slope and height here; --erase keeps painted ones.
+    Auto {
+        #[command(flatten)]
+        brush: TerrainBrush,
+        #[arg(long)]
+        erase: bool,
+    },
+    /// Add instances of a mesh (grass, rocks: terrain.toml's [[meshes]]) in a circle at each
+    /// point, by the instancer's scatter rules; --erase removes them.
+    Instances {
+        /// Where: x,z in metres, or an entity's address.
+        #[arg(allow_hyphen_values = true)]
+        at: String,
+        /// Carry on through these points too.
+        #[arg(long, allow_hyphen_values = true, value_name = "X,Z")]
+        to: Vec<String>,
+        /// The mesh: its name or id (with --erase and no mesh, every mesh's go).
+        #[arg(long)]
+        mesh: Option<String>,
+        /// The circle's width in metres (default 10).
+        #[arg(long)]
+        size: Option<f32>,
+        /// Instances per square metre (default: the mesh's density).
+        #[arg(long)]
+        density: Option<f32>,
+        /// Only on slopes in this range of degrees: min,max.
+        #[arg(long, value_name = "MIN,MAX")]
+        slope: Option<String>,
+        /// Each instance's size, picked between min,max.
+        #[arg(long, value_name = "MIN,MAX")]
+        scale: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Remove instances instead.
+        #[arg(long)]
+        erase: bool,
+    },
+    /// Undo the last edit (the last 10 are kept).
+    Undo,
+    /// Redo the last undone edit.
+    Redo,
+    /// Write the running game's changed regions to the terrain's files.
+    Save,
+    /// Add or remove a region in the running game.
+    Region {
+        #[command(subcommand)]
+        action: TerrainRegionCommand,
+    },
+    /// Make a terrain: assets/terrain/<name>/ with flat regions and a starter recipe.toml, and
+    /// a [terrain] table in z3d.toml (in a three.js game: public/terrain/<name>/).
+    New {
+        name: String,
+        /// Metres across (default 512).
+        #[arg(long, default_value_t = 512.0)]
+        size: f32,
+        /// Pixels along a region: 64, 128, 256, 512, 1024 or 2048.
+        #[arg(long, default_value_t = 256)]
+        region_size: u32,
+        /// Metres between vertices.
+        #[arg(long, default_value_t = 1.0)]
+        spacing: f32,
+    },
+    /// Make the terrain from its recipe.toml (the same recipe and seed, the same land).
+    Generate {
+        /// The terrain (default: the only one).
+        name: Option<String>,
+        /// Use this seed instead of the recipe's.
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Leave the recipe's [[scatter]] rules for later (they're applied in the game; in a
+        /// three.js game they're never applied: Z3D's engine scatters).
+        #[arg(long)]
+        no_scatter: bool,
+    },
+    /// Import a heightmap (.r16, .raw, .png: 0-1 times --scale; .r32: metres).
+    Import {
+        file: PathBuf,
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+        offset: f32,
+        /// Where its top left corner goes: x,z (default: centred on the origin).
+        #[arg(long, allow_hyphen_values = true)]
+        at: Option<String>,
+        /// A raw file's size, WxH (default: square).
+        #[arg(long)]
+        raw_size: Option<String>,
+    },
+    /// Export a map: heights (.r16, .raw, .png normalised; .r32 metres), control (raw u32) or
+    /// colour (.png).
+    Export {
+        file: PathBuf,
+        #[arg(long, value_enum, default_value = "height")]
+        map: terrain::ExportMap,
+    },
+    /// The terrain's files: regions, size, heights, textures.
+    Info,
+    /// A picture of the terrain from above: height, slope, control or texture.
+    Map {
+        #[arg(value_enum)]
+        kind: terrain::MapKind,
+        /// Where (default: .z3d/shots/terrain-<name>-<kind>.png).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// The picture's longer side at most, in pixels.
+        #[arg(long, default_value_t = 1024)]
+        size: u32,
+    },
+}
+
+#[derive(Subcommand)]
+enum TerrainRegionCommand {
+    /// Add a flat region where a point is (x,z).
+    Add {
+        #[arg(allow_hyphen_values = true)]
+        place: String,
+    },
+    /// Remove the region where a point is (its files go on save).
+    Remove {
+        #[arg(allow_hyphen_values = true)]
+        place: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1398,6 +1714,8 @@ fn main() -> ExitCode {
         Command::Disconnect(args) => return ExitCode::from(zetta::cli::disconnect(args)),
         Command::Connections(args) => return ExitCode::from(zetta::cli::connections(args)),
         Command::Zetta(args) => return ExitCode::from(zetta::cli::run(args)),
+        Command::Meshy(args) => return ExitCode::from(providers::meshy::run(args)),
+        Command::Tripo(args) => return ExitCode::from(providers::tripo::run(args)),
         other => other,
     };
     if let Some((result, json)) = threejs_command(&command) {
@@ -1406,7 +1724,7 @@ fn main() -> ExitCode {
     let result = match command {
         Command::Link => link().map(|()| 0),
         // Handled above, before anything else.
-        Command::Connect(_) | Command::Disconnect(_) | Command::Connections(_) | Command::Zetta(_) => unreachable!(),
+        Command::Connect(_) | Command::Disconnect(_) | Command::Connections(_) | Command::Zetta(_) | Command::Meshy(_) | Command::Tripo(_) => unreachable!(),
         Command::Packs { json: as_json } => {
             json = as_json;
             packs::list(as_json)
@@ -1561,6 +1879,10 @@ fn main() -> ExitCode {
         Command::Text { entity, json: as_json } => {
             json = as_json;
             agent::text(entity, as_json)
+        }
+        Command::Terrain { action, terrain: which, json: as_json } => {
+            json = as_json;
+            terrain_command(action, which, as_json)
         }
         Command::Nav { action, json: as_json } => {
             json = as_json;
@@ -1838,7 +2160,7 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
     let refuse = |what: &str, json: bool| -> Option<(engine::Result<u8>, bool)> {
         Some((
             Err(format!(
-                "{what} is for Z3D games; this is a three.js game (its z3d.toml says engine = \"threejs\"). For three.js games z3d has: run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop and skills; the game's own code is in src/."
+                "{what} is for Z3D games; this is a three.js game (its z3d.toml says engine = \"threejs\"). For three.js games z3d has: run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, skills, and terrain's commands on files (terrain new, generate, import, export, info, map); the game's own code is in src/."
             )),
             json,
         ))
@@ -1892,13 +2214,25 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
         | Command::Connect(_)
         | Command::Disconnect(_)
         | Command::Connections(_)
-        | Command::Zetta(_) => None,
+        | Command::Zetta(_)
+        | Command::Meshy(_)
+        | Command::Tripo(_) => None,
         Command::Physics { json, .. } => refuse("`z3d physics`", *json),
         Command::Look { json, .. } => refuse("`z3d look`", *json),
         Command::Render { json, .. } => refuse("`z3d render`", *json),
         Command::Save { json, .. } | Command::Load { json, .. } | Command::Saves { json, .. } => refuse("Z3D's save games", *json),
         Command::Text { json, .. } => refuse("`z3d text`", *json),
         Command::Nav { json, .. } => refuse("`z3d nav`", *json),
+        // A terrain's files are the same in both kinds of game: the commands on files work here
+        // (in public/terrain/); sculpting and painting need Z3D's running engine.
+        Command::Terrain {
+            action: Some(TerrainCommand::New { .. } | TerrainCommand::Generate { .. } | TerrainCommand::Import { .. } | TerrainCommand::Export { .. } | TerrainCommand::Info | TerrainCommand::Map { .. }),
+            ..
+        } => None,
+        Command::Terrain { json, .. } => Some((
+            Err("Sculpting and painting live (`z3d terrain` with no command, at, raise, paint, hole, instances, save and the rest) need Z3D's engine running the game; this is a three.js game. Here `z3d terrain` works on the files in public/terrain/: new, generate, import, export, info and map. Change a recipe and generate again, or edit the terrain in a Z3D game and copy its folder over (the files are the same).".into()),
+            *json,
+        )),
         Command::Light { json, .. } => refuse("`z3d light`", *json),
         Command::Fx { json, .. } => refuse("`z3d fx`", *json),
         Command::Anim { json, .. } => refuse("`z3d anim`", *json),
@@ -1986,4 +2320,130 @@ fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, loo
     println!("  cd {}", path.display());
     println!("  z3d run");
     Ok(())
+}
+
+/// `z3d terrain`: the file commands run here; the rest are brush strokes and requests to the
+/// running game.
+fn terrain_command(action: Option<TerrainCommand>, which: Option<String>, json: bool) -> engine::Result<u8> {
+    use serde_json::{Map, Value, json as j};
+    let which_ref = which.as_deref();
+    let stroke = |tool: &str, b: TerrainBrush, extra: Vec<(&str, Value)>| -> engine::Result<agent::TerrainAction> {
+        let mut settings = Map::new();
+        let mut put = |k: &str, v: Value| {
+            if !v.is_null() {
+                settings.insert(k.to_string(), v);
+            }
+        };
+        put("size", j!(b.size));
+        put("strength", j!(b.strength));
+        put("falloff", j!(b.falloff));
+        put("gamma", j!(b.gamma));
+        put("brush", j!(b.brush));
+        put("angle", j!(b.angle));
+        put("spin", j!(b.spin));
+        put("jitter", j!(b.jitter));
+        put("repeat", j!(b.repeat));
+        put("spacing", j!(b.spacing));
+        put("seed", j!(b.seed));
+        if let Some(slope) = &b.slope {
+            let v: Vec<f32> = slope.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+            if v.len() != 2 {
+                return Err(format!("--slope is min,max in degrees (like 0,30), not {slope}"));
+            }
+            put("slope", j!(v));
+        }
+        for (k, v) in extra {
+            put(k, v);
+        }
+        let points = std::iter::once(b.at).chain(b.to).collect();
+        Ok(agent::TerrainAction::Edit { tool: tool.to_string(), points, settings })
+    };
+    let mode = |erase: bool, smooth: bool| -> Value {
+        if smooth {
+            j!("smooth")
+        } else if erase {
+            j!("erase")
+        } else {
+            Value::Null
+        }
+    };
+    let live = match action {
+        None => agent::TerrainAction::Show,
+        Some(TerrainCommand::At { place }) => agent::TerrainAction::At { place },
+        Some(TerrainCommand::Raise { brush, no_new_regions }) => stroke("raise", brush, vec![("auto_regions", if no_new_regions { j!(false) } else { Value::Null })])?,
+        Some(TerrainCommand::Lower { brush, no_new_regions }) => stroke("lower", brush, vec![("auto_regions", if no_new_regions { j!(false) } else { Value::Null })])?,
+        Some(TerrainCommand::Smooth { brush }) => stroke("smooth", brush, vec![])?,
+        Some(TerrainCommand::Flatten { brush, height }) => stroke("flatten", brush, vec![("height", j!(height))])?,
+        Some(TerrainCommand::Height { brush, height }) => stroke("height", brush, vec![("height", j!(height))])?,
+        Some(TerrainCommand::Slope { brush }) => {
+            if brush.to.is_empty() {
+                return Err("A slope goes between two points: `z3d terrain slope <x,z> --to <x,z>` (x,y,z to give their heights).".into());
+            }
+            stroke("slope", brush, vec![])?
+        }
+        Some(TerrainCommand::Paint { brush, texture, mode, uv_angle, uv_scale }) => stroke("paint", brush, vec![("texture", j!(texture)), ("mode", j!(mode)), ("uv_angle", j!(uv_angle)), ("uv_scale", j!(uv_scale))])?,
+        Some(TerrainCommand::Color { brush, color, erase, smooth, on_texture }) => {
+            let color = match color.as_deref() {
+                None => Value::Null,
+                Some(c) if c.starts_with('#') => j!(c),
+                Some(c) => {
+                    let v: Vec<f32> = c.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                    if v.len() != 3 {
+                        return Err(format!("--color is r,g,b from 0 to 1 or #rrggbb, not {c}"));
+                    }
+                    j!(v)
+                }
+            };
+            if color.is_null() && !erase && !smooth {
+                return Err("Give the --color to paint (r,g,b from 0 to 1, or #rrggbb), or --erase or --smooth.".into());
+            }
+            stroke("color", brush, vec![("color", color), ("mode", mode(erase, smooth)), ("on_texture", j!(on_texture))])?
+        }
+        Some(TerrainCommand::Wetness { brush, wetness, erase, smooth, on_texture }) => stroke("wetness", brush, vec![("wetness", j!(wetness)), ("mode", mode(erase, smooth)), ("on_texture", j!(on_texture))])?,
+        Some(TerrainCommand::Roughness { brush, roughness, erase, smooth, on_texture }) => {
+            if roughness.is_none() && !erase && !smooth {
+                return Err("Give the --roughness (-1 shiny to 1 rough), or --erase or --smooth.".into());
+            }
+            stroke("roughness", brush, vec![("roughness", j!(roughness)), ("mode", mode(erase, smooth)), ("on_texture", j!(on_texture))])?
+        }
+        Some(TerrainCommand::Hole { brush, erase }) => stroke("hole", brush, vec![("erase", j!(erase))])?,
+        Some(TerrainCommand::Nav { brush, erase }) => stroke("navigation", brush, vec![("erase", j!(erase))])?,
+        Some(TerrainCommand::Auto { brush, erase }) => stroke("auto", brush, vec![("erase", j!(erase))])?,
+        Some(TerrainCommand::Instances { at, to, mesh, size, density, slope, scale, seed, erase }) => {
+            let pair = |text: &Option<String>, what: &str| -> engine::Result<Value> {
+                let Some(text) = text else { return Ok(Value::Null) };
+                let v: Vec<f32> = text.split(',').filter_map(|n| n.trim().parse().ok()).collect();
+                if v.len() != 2 {
+                    return Err(format!("--{what} is min,max, not {text}"));
+                }
+                Ok(j!(v))
+            };
+            let mut rules = Map::new();
+            for (k, v) in [("slope_range", pair(&slope, "slope")?), ("scale", pair(&scale, "scale")?)] {
+                if !v.is_null() {
+                    rules.insert(k.to_string(), v);
+                }
+            }
+            let mut settings = Map::new();
+            let mesh = mesh.map(|m| m.parse::<u64>().map_or(j!(m), |n| j!(n)));
+            for (k, v) in [("mesh", j!(mesh)), ("size", j!(size)), ("density", j!(density)), ("seed", j!(seed)), ("erase", j!(erase)), ("rules", Value::Object(rules))] {
+                if !v.is_null() {
+                    settings.insert(k.to_string(), v);
+                }
+            }
+            agent::TerrainAction::Instances { points: std::iter::once(at).chain(to).collect(), settings }
+        }
+        Some(TerrainCommand::Undo) => agent::TerrainAction::Undo,
+        Some(TerrainCommand::Redo) => agent::TerrainAction::Redo,
+        Some(TerrainCommand::Save) => agent::TerrainAction::Save,
+        Some(TerrainCommand::Region { action: TerrainRegionCommand::Add { place } }) => agent::TerrainAction::Region { add: true, place },
+        Some(TerrainCommand::Region { action: TerrainRegionCommand::Remove { place } }) => agent::TerrainAction::Region { add: false, place },
+        Some(TerrainCommand::New { name, size, region_size, spacing }) => return terrain::new(&terrain::project()?, &name, size, region_size, spacing, json),
+        Some(TerrainCommand::Generate { name, seed, no_scatter }) => return terrain::generate(&terrain::project()?, name.as_deref().or(which_ref), seed, !no_scatter, json),
+        Some(TerrainCommand::Import { file, scale, offset, at, raw_size }) => return terrain::import(&terrain::project()?, which_ref, &file, scale, offset, at.as_deref(), raw_size.as_deref(), json),
+        Some(TerrainCommand::Export { file, map }) => return terrain::export(&terrain::project()?, which_ref, &file, map, json),
+        Some(TerrainCommand::Info) => return terrain::info(&terrain::project()?, which_ref, json),
+        Some(TerrainCommand::Map { kind, out, size }) => return terrain::picture(&terrain::project()?, which_ref, kind, out.as_deref(), size, json),
+    };
+    agent::terrain(live, which.map(|w| if w.contains('/') { w } else { format!("terrain/{w}") }), json)
 }

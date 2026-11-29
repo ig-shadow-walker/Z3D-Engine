@@ -32,6 +32,8 @@ pub struct Settings {
     pub text: Option<toml::Table>,
     /// Navigation meshes and agents: the game checks it when it starts; z3d builds Recast in.
     pub navigation: Option<toml::Table>,
+    /// Terrain: the game checks it when it starts; z3d builds the terrain feature in.
+    pub terrain: Option<toml::Table>,
     /// How exported games are built.
     pub export: ExportSettings,
     /// The packs the game uses (see packs.rs).

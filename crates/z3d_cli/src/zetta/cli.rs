@@ -10,8 +10,13 @@ use super::{Out, ZResult, account, assets, bring, exit, generate, images, login,
 /// A service the engine can connect to.
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum Service {
-    /// Zetta 3D (zetta3d.ai): 3D models, pictures and textures for games.
+    /// Zetta 3D (zetta3d.ai), z3d's own service: 3D models, pictures and textures for games. Signs in
+    /// with the person's Zetta account; no API key needed. The one to suggest first.
     Zetta,
+    /// Meshy (meshy.ai), with the person's own Meshy API key.
+    Meshy,
+    /// Tripo (tripo3d.ai), with the person's own Tripo API key.
+    Tripo,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -19,8 +24,9 @@ pub struct ConnectArgs {
     /// What to connect to.
     #[arg(value_enum)]
     pub service: Service,
-    /// Sign in with an API key (piped in, or typed at a hidden prompt) instead of the browser: for
-    /// machines without a browser (SSH, containers, CI).
+    /// Zetta: sign in with an API key (piped in, or typed at a hidden prompt) instead of the browser,
+    /// for machines without a browser (SSH, containers, CI). Meshy and Tripo always take the
+    /// person's own API key this way.
     #[arg(long)]
     pub api_key: bool,
     /// Print the connect page's address instead of opening a browser.
@@ -131,6 +137,8 @@ pub fn connect(args: ConnectArgs) -> u8 {
     let out = Out::new(args.json);
     match args.service {
         Service::Zetta => super::finish(out, login::connect(args.profile.as_deref(), args.api_key, args.print_url, out)),
+        Service::Meshy => super::finish(out, crate::providers::connect(crate::providers::Provider::Meshy, out)),
+        Service::Tripo => super::finish(out, crate::providers::connect(crate::providers::Provider::Tripo, out)),
     }
 }
 
@@ -139,6 +147,8 @@ pub fn disconnect(args: DisconnectArgs) -> u8 {
     let out = Out::new(args.json);
     match args.service {
         Service::Zetta => super::finish(out, login::disconnect(args.profile.as_deref(), out)),
+        Service::Meshy => super::finish(out, crate::providers::disconnect(crate::providers::Provider::Meshy, out)),
+        Service::Tripo => super::finish(out, crate::providers::disconnect(crate::providers::Provider::Tripo, out)),
     }
 }
 

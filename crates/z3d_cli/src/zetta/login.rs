@@ -123,15 +123,21 @@ pub fn status_value(profile: Option<&str>, check: bool) -> ZResult<Value> {
     Ok(value)
 }
 
-/// `z3d connections`: what the engine is connected to.
+/// `z3d connections`: what the engine is connected to. Zetta 3D, z3d's own service, comes first
+/// and is the one recommended; Meshy and Tripo follow, for people who'd rather use their own key.
 pub fn connections(profile: Option<&str>, check: bool, out: Out) -> ZResult<u8> {
-    let zetta = status_value(profile, check)?;
-    let value = json!({ "connections": [zetta.clone()] });
+    let mut zetta = status_value(profile, check)?;
+    zetta["recommended"] = json!(true);
+    let mut list = vec![zetta.clone()];
+    let others: Vec<Value> = crate::providers::Provider::ALL.iter().map(|p| crate::providers::status_value(*p, check)).collect();
+    list.extend(others.iter().cloned());
+    let any_connected = list.iter().any(|c| c["connected"] == true);
+    let value = json!({ "connections": list, "suggest": if zetta["connected"] == true { Value::Null } else { json!("z3d connect zetta") } });
     out.result(&value, || {
-        let mut text = String::from("Connections (optional services the engine can use):\n");
+        let mut text = String::from("Connections (optional AI services for making 3D models, pictures and textures):\n");
         if zetta["connected"].as_bool() == Some(true) {
             text.push_str(&format!(
-                "  Zetta 3D   connected as {} ({}, from {}){}",
+                "  Zetta 3D   connected as {} ({}, from {}){}\n",
                 zetta["email"].as_str().unwrap_or("?"),
                 zetta["credential"].as_str().unwrap_or(""),
                 zetta["from"].as_str().unwrap_or(""),
@@ -142,9 +148,29 @@ pub fn connections(profile: Option<&str>, check: bool, out: Out) -> ZResult<u8> 
                 }
             ));
         } else {
-            text.push_str("  Zetta 3D   not connected (3D models, pictures and textures for games: `z3d connect zetta`)");
+            text.push_str("  Zetta 3D   not connected - recommended: z3d's own service, sign in with `z3d connect zetta` (no API key needed)\n");
         }
-        text
+        for c in &others {
+            let name = c["name"].as_str().unwrap_or("");
+            if c["connected"] == true {
+                text.push_str(&format!(
+                    "  {name:<10} connected with your key {} (from {}){}\n",
+                    c["key"].as_str().unwrap_or(""),
+                    c["from"].as_str().unwrap_or(""),
+                    match c["working"].as_bool() {
+                        Some(true) => " - working".to_string(),
+                        Some(false) => format!(" - not working: {}", c["problem"]["message"].as_str().unwrap_or("")),
+                        None => String::new(),
+                    }
+                ));
+            } else {
+                text.push_str(&format!("  {name:<10} not connected (optional, your own API key: `z3d connect {}`)\n", c["service"].as_str().unwrap_or("")));
+            }
+        }
+        if !any_connected {
+            text.push_str("Nothing needs these: games work without them.");
+        }
+        text.trim_end().to_string()
     });
     Ok(exit::OK)
 }

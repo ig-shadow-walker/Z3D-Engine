@@ -20,6 +20,7 @@ mod audio;
 mod fx;
 mod light;
 mod nav;
+pub(crate) mod terrain;
 mod picture;
 mod change;
 mod check;
@@ -44,6 +45,7 @@ pub use anim::{Action as AnimAction, anim};
 pub use fx::{Action as FxAction, fx};
 pub use light::{Action as LightAction, light};
 pub use nav::{Action as NavAction, nav};
+pub use terrain::{Action as TerrainAction, terrain};
 
 /// The port the game answers on, passed to it by `z3d run`.
 pub const PORT_VAR: &str = "Z3D_AGENT_PORT";

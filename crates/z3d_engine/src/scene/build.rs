@@ -853,6 +853,14 @@ impl Builder<'_, '_> {
     /// An asset for a field of type `Handle<A>`: a path to load, or a value to make the asset from.
     fn asset(&mut self, asset_type: TypeId, value: &Value) -> Result<UntypedHandle> {
         if let ValueKind::String(path) = &value.kind {
+            // A picture's channels made into a texture: "rock_nrm_rgh.png#roughness=a".
+            #[cfg(feature = "3d")]
+            if asset_type == TypeId::of::<Image>() {
+                let (picture, packing) = crate::render::textures::split_packed(path).map_err(|e| Error::new(e, value.span))?;
+                if let Some(packing) = packing {
+                    return Ok(self.packed_image(picture, packing, value.span).untyped());
+                }
+            }
             return Ok(match &mut self.assets {
                 Assets::Loading(context) => context.load_builder().load_erased(asset_type, path.clone()),
                 Assets::Live(world) => world.resource::<AssetServer>().load_builder().load_erased(asset_type, path.clone()),
@@ -867,6 +875,23 @@ impl Builder<'_, '_> {
             return Err(Error::new(format!("expected the path of a {name} file, in quotes"), value.span));
         };
         make(self, value)
+    }
+
+    /// A texture made from a picture's channels (see `render::textures`).
+    #[cfg(feature = "3d")]
+    fn packed_image(&mut self, picture: &str, packing: crate::render::textures::Packing, span: Span) -> Handle<Image> {
+        use crate::render::textures;
+        let source: Handle<Image> = match &mut self.assets {
+            Assets::Loading(context) => context.load_builder().load(picture.to_string()),
+            Assets::Live(world) => world.resource::<AssetServer>().load(picture.to_string()),
+            Assets::Check(report) => {
+                report.assets.push((picture.to_string(), self.stack.last().copied().unwrap_or(0), span));
+                return Handle::default();
+            }
+        };
+        let target = self.add_asset(textures::placeholder());
+        textures::request_packed(source, target.clone(), packing);
+        target
     }
 
     /// Adds an asset made from a scene value, as a part of the scene file's asset.

@@ -13,7 +13,7 @@ use serde_json::{Value as Json, json};
 use z3d_bsn::query::{Compare, Query, matches_pattern};
 use z3d_bsn::{Error, Path, Value, ValueKind};
 
-use super::describe::{find_entity, to_bsn};
+use super::describe::{find_entity, shown_bsn};
 pub use crate::scene::text::find_type;
 use crate::{SceneEntity, Tags};
 
@@ -101,7 +101,7 @@ pub fn query(In(params): In<Option<Json>>, world: &mut World) -> BrpResult {
                 .map(|(spec, reflect, field)| {
                     let value = reflect.reflect(world.entity(entity)).and_then(|component| {
                         let target = if field.is_empty() { Some(component.as_partial_reflect()) } else { field_of(component, field).ok() };
-                        target.map(|v| to_bsn(v, &registry, world))
+                        target.map(|v| shown_bsn(v, &registry, world))
                     });
                     (spec.clone(), value.map_or(Json::Null, Json::String))
                 })

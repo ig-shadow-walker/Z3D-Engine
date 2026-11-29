@@ -7,3 +7,5 @@ export { Random } from "./random";
 export { Shake } from "./feel";
 export { component, get, state, tag, snapshot, find, type EntitySnapshot } from "./world";
 export { dispose } from "./dispose";
+export { setMaps, loadColorTexture, loadDataTexture, splitPacked, parsePacking, type MaterialMaps, type Packing, type Channel } from "./textures";
+export { setSky, skyColour, type Sky, type SkyOptions } from "./sky";

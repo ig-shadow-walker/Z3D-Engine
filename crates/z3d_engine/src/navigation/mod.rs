@@ -1,8 +1,8 @@
 //! Navigation: navmeshes baked from the scene, agents that find their way and steer around each
 //! other, and questions about paths from game code. Built on Recast and Detour.
 //!
-//! - The mesh is baked from static colliders (no `RigidBody`, or `RigidBody::Static`) and from
-//!   meshes marked [`NavSurface`], for each kind of agent `[navigation]` lists (see [`config`]).
+//! - The mesh is baked from static colliders (no `RigidBody`, or `RigidBody::Static`), from
+//!   meshes marked [`NavSurface`] and from [`NavGeometry`] (a terrain's ground), for each kind of agent `[navigation]` lists (see [`config`]).
 //!   It's built in tiles on worker threads; tiles rebuild when what's in them changes.
 //! - [`NavObstacle`]: a moving thing (a crate, a door) cuts a hole where it is now.
 //! - [`NavArea`]: the mesh inside this entity's collider is an area that costs more to cross
@@ -43,6 +43,15 @@ pub struct NavSurface;
 #[derive(Component, Reflect, Default, Debug, Clone, Copy, PartialEq)]
 #[reflect(Component, Default)]
 pub struct NavObstacle;
+
+/// Walked on: triangles already in the world, such as a terrain's ground (z3d gives terrains
+/// these, made from their data). Change `version` whenever the triangles change: the tiles over
+/// them rebuild.
+#[derive(Component, Debug, Clone, Default)]
+pub struct NavGeometry {
+    pub triangles: std::sync::Arc<geometry::Triangles>,
+    pub version: u64,
+}
 
 /// The navmesh inside this entity's collider is an area of `[navigation.areas]`.
 #[derive(Component, Reflect, Default, Debug, Clone, PartialEq)]

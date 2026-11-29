@@ -88,6 +88,15 @@ The rules:
   `Mesh2d` with `MeshMaterial2d` in 2D. A field holding an asset takes a path in quotes,
   relative to `assets/`: `WorldAssetRoot("models/ship.glb#Scene0")` places a glTF model,
   `Sprite { image: "sprites/hero.png" }` an image.
+- Material textures: `base_color_texture` and `emissive_texture` read as colour;
+  `normal_map_texture` (OpenGL, +Y up), `metallic_roughness_texture` (roughness green, metallic
+  blue), `occlusion_texture` (red) and `depth_map` read as numbers, and a mesh drawn with a normal
+  map gets tangents. A picture packing several maps takes a channel list after `#`:
+  `metallic_roughness_texture: Some("textures/rock_nrm_rgh.png#roughness=a")` reads roughness
+  from the alpha (Terrain3D's `_nrm_rgh`; the same picture also works as the normal map), and
+  `#occlusion=r,roughness=g,metallic=b` reads an ORM picture. Left-out maps are white, so the
+  material's own `perceptual_roughness` and `metallic` multiply as usual. Game code does the same
+  with `z3d_engine::render::textures::Textures::load`.
 - `:"prefabs/goblin.bsn"` includes another file as the base for this entity, wherever it's
   written; this entity's own lines change it. Its children come along. Tags add up.
 - `#Boss` used as a value refers to that entity of the same scene: `to: Some(#Boss)` for an

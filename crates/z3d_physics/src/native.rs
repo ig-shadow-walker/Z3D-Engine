@@ -304,6 +304,10 @@ fn plain_shape(collider: &Collider, density: f32) -> Result<zj::Shape, String> {
             let vertices: Vec<[f32; 3]> = vertices.iter().map(|v| v.to_array()).collect();
             zj::Shape::mesh(&vertices, indices)
         }
+        Collider::Heightfield { heights, columns, rows, scale, holes } => {
+            crate::heightfield::check(heights, *columns, *rows, *scale, holes)?;
+            zj::Shape::heightfield(heights, holes, *columns, *rows, array(*scale)).map_err(|e| format!("a Heightfield collider: {e}"))
+        }
         Collider::ConvexHullFromMesh | Collider::TriMeshFromMesh => {
             Err(format!("`Collider::{}` needs an entity's mesh; use ConvexHull or TriMesh here", collider.kind()))
         }
@@ -467,6 +471,11 @@ impl Native {
         let has_mesh = colliders.iter().any(|&c| matches!(world.get::<Collider>(c), Some(Collider::TriMesh { .. } | Collider::TriMeshFromMesh)));
         if motion == zj::Motion::Dynamic && has_mesh {
             self.report(owner, name, format!("a dynamic body can't be made of triangles (TriMesh) in {ENGINE}; use ConvexHull, or make it Static or Kinematic"));
+            return true;
+        }
+        let has_heightfield = colliders.iter().any(|&c| matches!(world.get::<Collider>(c), Some(Collider::Heightfield { .. })));
+        if motion == zj::Motion::Dynamic && has_heightfield {
+            self.report(owner, name, format!("a dynamic body can't be made of a Heightfield in {ENGINE}; make it Static or Kinematic"));
             return true;
         }
         let locked = world.get::<crate::LockedAxes>(owner).copied().unwrap_or_default();

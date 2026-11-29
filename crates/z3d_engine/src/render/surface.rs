@@ -76,7 +76,7 @@ pub struct SurfacePlugin;
 
 impl Plugin for SurfacePlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(MaterialPlugin::<LookMaterial>::default())
+        app.add_plugins((MaterialPlugin::<LookMaterial>::default(), super::textures::MaterialTexturesPlugin::<LookMaterial>::default()))
             .register_type::<ShadedOf>()
             .init_resource::<Shaded>()
             .add_systems(PostUpdate, (keep_shader, (give_back, take_over, follow_changes, keep_values)).chain());

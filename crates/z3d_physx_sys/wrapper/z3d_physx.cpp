@@ -248,6 +248,8 @@ void Acquire(const PxGeometryHolder &g) {
 		g.convexMesh().convexMesh->acquireReference();
 	else if (g.getType() == PxGeometryType::eTRIANGLEMESH)
 		g.triangleMesh().triangleMesh->acquireReference();
+	else if (g.getType() == PxGeometryType::eHEIGHTFIELD)
+		g.heightField().heightField->acquireReference();
 }
 
 void Release(const PxGeometryHolder &g) {
@@ -255,6 +257,8 @@ void Release(const PxGeometryHolder &g) {
 		g.convexMesh().convexMesh->release();
 	else if (g.getType() == PxGeometryType::eTRIANGLEMESH)
 		g.triangleMesh().triangleMesh->release();
+	else if (g.getType() == PxGeometryType::eHEIGHTFIELD)
+		g.heightField().heightField->release();
 }
 
 ZpShape *One(const PxGeometry &geometry, float density, PxTransform pose = PxTransform(PxIdentity)) {
@@ -585,6 +589,62 @@ ZpShape *zp_shape_mesh(const float *vertices, uint32_t vertex_count, const uint3
 	return shape;
 }
 
+// Ground from a grid of heights, as zj_shape_heightfield in z3d_jolt.cpp: `columns` samples
+// along X by `rows` along Z, row after row, `sx` and `sz` apart, heights times `sy`, the grid
+// centred in X and Z, `holes` (null for none) a byte per sample. PhysX differs in four ways,
+// made up for here: its rows run along X and its columns along Z (z3d's the other way round);
+// its grid starts at a corner, so the shape is moved to centre it; its holes are triangles
+// with the hole material, so each triangle a hole sample is a corner of gets it; and its
+// heights are 16-bit whole numbers times a height scale, so each height is kept to within a
+// 65535th of the height range, measured from the range's middle (the shape is moved up to it).
+ZpShape *zp_shape_heightfield(const float *heights, const uint8_t *holes, uint32_t columns, uint32_t rows, float sx, float sy, float sz, char *error, uint32_t error_len) {
+	Start();
+	const size_t count = size_t(columns) * rows;
+	auto hole = [&](uint32_t column, uint32_t row) { return holes != nullptr && holes[size_t(row) * columns + column] != 0; };
+	float low = heights[0], high = heights[0];
+	for (size_t i = 1; i < count; ++i) {
+		low = std::min(low, heights[i]);
+		high = std::max(high, heights[i]);
+	}
+	const float middle = 0.5f * (low + high);
+	// PhysX refuses height scales below its smallest.
+	const float step = std::max((high - low) / 65534.0f, PX_MIN_HEIGHTFIELD_Y_SCALE / sy);
+	std::vector<PxHeightFieldSample> samples(count);
+	for (uint32_t column = 0; column < columns; ++column)
+		for (uint32_t row = 0; row < rows; ++row) {
+			PxHeightFieldSample &sample = samples[size_t(column) * rows + row];
+			float height = std::round((heights[size_t(row) * columns + column] - middle) / step);
+			sample.height = PxI16(std::min(std::max(height, -32767.0f), 32767.0f));
+			// The square this sample is the first corner of: PhysX's first triangle is the one
+			// on the diagonal's +X side, its second the one on the +Z side.
+			bool x_gone = false, z_gone = false;
+			if (column + 1 < columns && row + 1 < rows) {
+				bool on_diagonal = hole(column, row) || hole(column + 1, row + 1);
+				x_gone = on_diagonal || hole(column + 1, row);
+				z_gone = on_diagonal || hole(column, row + 1);
+			}
+			sample.materialIndex0 = PxU8(x_gone ? PxHeightFieldMaterial::eHOLE : 0);
+			sample.materialIndex1 = PxU8(z_gone ? PxHeightFieldMaterial::eHOLE : 0);
+			// Split along the diagonal from this sample to the opposite one, as z3d does.
+			sample.setTessFlag();
+		}
+	PxHeightFieldDesc desc;
+	desc.format = PxHeightFieldFormat::eS16_TM;
+	desc.nbRows = columns;
+	desc.nbColumns = rows;
+	desc.samples.data = samples.data();
+	desc.samples.stride = sizeof(PxHeightFieldSample);
+	PxHeightField *field = PxCreateHeightField(desc, gPhysics->getPhysicsInsertionCallback());
+	if (field == nullptr) {
+		SetError("PhysX couldn't make a heightfield of these heights", error, error_len);
+		return nullptr;
+	}
+	PxHeightFieldGeometry geometry(field, PxMeshGeometryFlags(), step * sy, sx, sz);
+	PxTransform centred(PxVec3(-0.5f * float(columns - 1) * sx, middle * sy, -0.5f * float(rows - 1) * sz));
+	// The shape keeps the reference PhysX made the heightfield with; it's released with it.
+	return One(geometry, 1.0f, centred);
+}
+
 // This shape, scaled. Spheres and capsules scale by their largest factor (PhysX can't
 // stretch them).
 ZpShape *zp_shape_scaled(const ZpShape *shape, float sx, float sy, float sz) {
@@ -612,6 +672,11 @@ ZpShape *zp_shape_scaled(const ZpShape *shape, float sx, float sy, float sz) {
 			break;
 		case PxGeometryType::eTRIANGLEMESH:
 			g.triangleMesh().scale.scale = g.triangleMesh().scale.scale.multiply(scale);
+			break;
+		case PxGeometryType::eHEIGHTFIELD:
+			g.heightField().rowScale *= scale.x;
+			g.heightField().heightScale *= scale.y;
+			g.heightField().columnScale *= scale.z;
 			break;
 		default:
 			break;

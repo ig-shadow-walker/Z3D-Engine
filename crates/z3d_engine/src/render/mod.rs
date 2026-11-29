@@ -47,6 +47,10 @@ mod pace;
 mod raytraced;
 #[cfg(feature = "3d")]
 mod surface;
+#[cfg(feature = "3d")]
+pub mod sky;
+#[cfg(feature = "3d")]
+pub mod textures;
 pub use adjust::{Adjustment, HoldQuality, level_for};
 pub use cpu::FrameCpu;
 pub use canvas::RenderScale;
@@ -255,7 +259,7 @@ impl Plugin for RenderPresetsPlugin {
             warn!("The {} look raytraces, which needs z3d_engine's `raytraced` feature (z3d turns it on from the game's looks); the game draws without it.", self.config.look);
         }
         #[cfg(feature = "3d")]
-        app.add_plugins(surface::SurfacePlugin);
+        app.add_plugins((surface::SurfacePlugin, textures::TexturesPlugin, sky::SkyPlugin));
         #[cfg(not(feature = "3d"))]
         if self.config.has_look() && self.config.dimensions() == 3 {
             warn!("The {} look draws in 3D, which this game is built without ([render] 3d = false in z3d.toml).", self.config.look);

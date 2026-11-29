@@ -325,6 +325,9 @@ pub struct Origin {
     pub url: Option<String>,
     pub file: Option<String>,
     pub generation: Option<Value>,
+    /// Another service's record of how it was made (`z3d tripo import`, …): the service's id
+    /// and its flat fields, written as their own table, e.g. `[tripo]`.
+    pub service: Option<(&'static str, Value)>,
 }
 
 /// Fetches the source's GLB bytes; returns them, where they came from, and a default name.
@@ -410,10 +413,28 @@ pub fn gen_toml(name: &str, origin: &Origin, n: &Normalised, size: Option<f64>, 
         }
         root.insert("zetta".into(), toml::Value::Table(zetta));
     }
+    let command = match &origin.service {
+        Some((id, fields)) => {
+            let mut table = toml::Table::new();
+            for (key, value) in fields.as_object().into_iter().flatten() {
+                let v = match value {
+                    Value::String(s) if !s.is_empty() => toml::Value::String(s.clone()),
+                    Value::Number(n) if n.is_i64() => toml::Value::Integer(n.as_i64().unwrap_or(0)),
+                    Value::Number(n) => toml::Value::Float(n.as_f64().unwrap_or(0.0)),
+                    Value::Bool(b) => toml::Value::Boolean(*b),
+                    _ => continue,
+                };
+                table.insert(key.clone(), v);
+            }
+            root.insert((*id).into(), toml::Value::Table(table));
+            format!("z3d {id} import")
+        }
+        None => "z3d zetta import".to_string(),
+    };
     let mut import = toml::Table::new();
     import.insert("name".into(), toml::Value::String(name.into()));
     import.insert("imported_at".into(), toml::Value::String(credentials::now_rfc3339()));
-    import.insert("made_with".into(), toml::Value::String(format!("z3d zetta import (z3d {})", env!("CARGO_PKG_VERSION"))));
+    import.insert("made_with".into(), toml::Value::String(format!("{command} (z3d {})", env!("CARGO_PKG_VERSION"))));
     if let Some(s) = size {
         import.insert("size_metres".into(), toml::Value::Float(s));
         import.insert("size_is".into(), toml::Value::String(if by_height { "height" } else { "longest side" }.into()));
@@ -428,11 +449,10 @@ pub fn gen_toml(name: &str, origin: &Origin, n: &Normalised, size: Option<f64>, 
         import.insert("note".into(), toml::Value::String("Its bounds couldn't be measured (no POSITION min/max), so it was left at its own scale and position.".into()));
     }
     root.insert("import".into(), toml::Value::Table(import));
-    format!("# How this model was made and brought into the game (written by `z3d zetta import`).\n{}", toml::to_string(&root).unwrap_or_default())
+    format!("# How this model was made and brought into the game (written by `{command}`).\n{}", toml::to_string(&root).unwrap_or_default())
 }
 
-/// Brings `args.source` into `game`.
-pub fn import_into(game: &Game, profile: Option<&str>, args: &ImportArgs, out: Out) -> ZResult<Value> {
+fn check_placing(args: &ImportArgs) -> ZResult<f64> {
     if let Some(size) = args.size
         && (!size.is_finite() || size <= 0.0)
     {
@@ -441,7 +461,12 @@ pub fn import_into(game: &Game, profile: Option<&str>, args: &ImportArgs, out: O
     if args.height && args.size.is_none() {
         return Err(ZettaError::usage("--height says what --size measures; give --size too."));
     }
-    let facing = args.facing.as_deref().map(facing_degrees).transpose()?.unwrap_or(0.0);
+    Ok(args.facing.as_deref().map(facing_degrees).transpose()?.unwrap_or(0.0))
+}
+
+/// Brings `args.source` into `game`.
+pub fn import_into(game: &Game, profile: Option<&str>, args: &ImportArgs, out: Out) -> ZResult<Value> {
+    check_placing(args)?;
     let scratch = game.dir.join(".z3d").join("zetta-import");
     std::fs::create_dir_all(&scratch)?;
     let fetched = fetch(profile, &args.source, &scratch, out);
@@ -453,18 +478,26 @@ pub fn import_into(game: &Game, profile: Option<&str>, args: &ImportArgs, out: O
         }
     };
     let _ = std::fs::remove_dir_all(&scratch);
+    place(game, &bytes, &origin, default_name, args)
+}
+
+/// Brings a GLB already fetched (`bytes`, with where it came from) into `game`: sized,
+/// grounded, turned, with its `.gen.toml`. `args.source` isn't read; another service's import
+/// (`z3d tripo import`, …) downloads the model itself and passes it here.
+pub fn place(game: &Game, bytes: &[u8], origin: &Origin, default_name: String, args: &ImportArgs) -> ZResult<Value> {
+    let facing = check_placing(args)?;
     let name = args.name.as_deref().map(jobs::slug).filter(|s| !s.is_empty()).unwrap_or_else(|| if default_name.is_empty() { "model".into() } else { default_name });
     let folder = game.dir.join(game.models_folder());
     let target = folder.join(format!("{name}.glb"));
     if target.exists() && !args.force {
         return Err(ZettaError::new("CONFLICT", format!("{}/{name}.glb is already there.", game.models_folder())).hint("Pick another --name, or replace it with --force."));
     }
-    let mut glb = parse_glb(&bytes)?;
+    let mut glb = parse_glb(bytes)?;
     let n = normalise(&mut glb, args.size, args.height, facing, &name)?;
     std::fs::create_dir_all(&folder)?;
     std::fs::write(&target, write_glb(&glb))?;
     let note = folder.join(format!("{name}.gen.toml"));
-    std::fs::write(&note, gen_toml(&name, &origin, &n, args.size, args.height))?;
+    std::fs::write(&note, gen_toml(&name, origin, &n, args.size, args.height))?;
     let relative = format!("{}/{name}.glb", game.models_folder());
     Ok(json!({
         "imported": true,

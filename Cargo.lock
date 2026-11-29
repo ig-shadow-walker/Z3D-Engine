@@ -8036,6 +8036,7 @@ dependencies = [
  "blake3",
  "cpal 0.18.2",
  "fontique",
+ "image",
  "jni 0.22.4",
  "js-sys",
  "kira",

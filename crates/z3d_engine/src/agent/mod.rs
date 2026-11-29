@@ -22,6 +22,8 @@ mod fx;
 mod light;
 #[cfg(feature = "navigation")]
 mod nav;
+#[cfg(feature = "terrain")]
+mod terrain;
 mod clock;
 mod describe;
 mod edit;
@@ -145,7 +147,9 @@ impl Plugin for AgentPlugin {
                 .with_method_main("z3d.light", light::light)
                 .with_method_main("z3d.light_set", light::light_set)
                 .with_method_main("z3d.nav", nav_methods::nav)
-                .with_method_main("z3d.nav_set", nav_methods::nav_set),
+                .with_method_main("z3d.nav_set", nav_methods::nav_set)
+                .with_method_main("z3d.terrain", terrain_methods::terrain)
+                .with_method_main("z3d.terrain_set", terrain_methods::terrain_set),
             // Bevy's render world answers on the next port.
             RemoteHttpPlugin::default().with_port(port).with_render_port(port.wrapping_add(1)),
         ));
@@ -207,5 +211,28 @@ mod nav_methods {
     #[cfg(not(feature = "navigation"))]
     pub fn nav_set(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
         Err(BrpError::internal("the game has no navigation (add a [navigation] table to z3d.toml)"))
+    }
+}
+
+/// `z3d.terrain` and `z3d.terrain_set`: the game's terrain, or a plain answer that it has none.
+mod terrain_methods {
+    #[cfg(not(feature = "terrain"))]
+    use bevy::prelude::*;
+    #[cfg(not(feature = "terrain"))]
+    use bevy::remote::{BrpError, BrpResult};
+    #[cfg(not(feature = "terrain"))]
+    use serde_json::Value;
+
+    #[cfg(feature = "terrain")]
+    pub use super::terrain::{terrain, terrain_set};
+
+    #[cfg(not(feature = "terrain"))]
+    pub fn terrain(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
+        Err(BrpError::internal("the game has no terrain (add a [terrain] table to z3d.toml; `z3d terrain new <name>` does)"))
+    }
+
+    #[cfg(not(feature = "terrain"))]
+    pub fn terrain_set(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
+        Err(BrpError::internal("the game has no terrain (add a [terrain] table to z3d.toml; `z3d terrain new <name>` does)"))
     }
 }

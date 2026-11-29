@@ -69,3 +69,9 @@ pause = ["Escape", "gamepad:Start"]
 # slope = 45      # the steepest slope, in degrees
 # [navigation.areas]
 # water = 4.0     # areas cost more to cross (NavArea { area: "water" })
+
+# Terrain: big landscapes from heightmaps (a port of Terrain3D). With this table, z3d builds
+# terrain into the game; put one in a scene with `Terrain { source: "terrain/<name>" }`, which
+# reads assets/terrain/<name>/terrain.toml and its region files (`z3d docs terrain`).
+# [terrain]
+# target = "Player"   # the entity the detail follows; default: the camera

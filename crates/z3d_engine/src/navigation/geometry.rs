@@ -83,6 +83,11 @@ pub fn collider(shape: &Collider, transform: &GlobalTransform, mesh: Option<&Mes
         }
         Collider::TriMesh { vertices, indices } => local.push(vertices, indices),
         Collider::ConvexHullFromMesh | Collider::TriMeshFromMesh => local = mesh_triangles(mesh?)?,
+        Collider::Heightfield { columns, rows, .. } => {
+            // Every sample, row after row, so the triangles' sample indices are vertex indices.
+            let verts: Vec<Vec3> = (0..*rows).flat_map(|r| (0..*columns).map(move |c| (c, r))).filter_map(|(c, r)| shape.heightfield_point(c, r)).collect();
+            local.push(&verts, &shape.heightfield_triangles());
+        }
         _ => return None,
     }
     Some(Triangles { verts: local.verts.iter().map(|v| affine.transform_point3(*v)).collect(), tris: local.tris })
@@ -116,6 +121,14 @@ pub fn shape_aabb(shape: &Collider) -> Option<(Vec3, Vec3)> {
         Collider::Cone { radius, height } => (Vec3::new(-radius, -height / 2.0, -radius), Vec3::new(*radius, height / 2.0, *radius)),
         Collider::ConvexHull { points } => points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p))),
         Collider::TriMesh { vertices, .. } => vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p))),
+        Collider::Heightfield { columns, rows, .. } => {
+            let (first, last) = (shape.heightfield_point(0, 0)?, shape.heightfield_point(columns - 1, rows - 1)?);
+            let (low, high) = (0..*rows)
+                .flat_map(|r| (0..*columns).map(move |c| (c, r)))
+                .filter_map(|(c, r)| shape.heightfield_point(c, r))
+                .fold((f32::MAX, f32::MIN), |(low, high), p| (low.min(p.y), high.max(p.y)));
+            (Vec3::new(first.x, low, first.z), Vec3::new(last.x, high, last.z))
+        }
         Collider::Circle { radius } => (Vec3::new(-radius, -radius, 0.0), Vec3::new(*radius, *radius, 0.0)),
         Collider::Rectangle { half_size } => (-half_size.extend(0.0), half_size.extend(0.0)),
         Collider::Capsule2d { radius, half_length } => (Vec3::new(-radius, -radius - half_length, 0.0), Vec3::new(*radius, radius + half_length, 0.0)),

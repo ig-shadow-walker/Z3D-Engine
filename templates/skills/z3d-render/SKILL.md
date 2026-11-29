@@ -28,8 +28,17 @@ while it runs.
 - Built-in looks: `pixel` (pixel art: drawn at `pixel.width` by `pixel.height`, scaled up by
   whole pixels, nearest-pixel textures), `hd2d` (smooth 2D, MSAA), `toon` (cel-shaded 3D: every
   `StandardMaterial` drawn in `toon.bands` bands, with the outline effect) and `realistic` (the
-  default: shadows, ambient occlusion, bloom, TAA). `z3d look` lists them and the game's own;
+  default: shadows, ambient occlusion, ACES colour, sharp SMAA edges, a touch of bloom). `z3d look` lists them and the game's own;
   `z3d look show <look>` shows every value of one.
+- Outdoor light: a `SkyLight` entity in the scene, beside the sun, lights everything from all
+  round (sky overhead, the horizon, the ground's bounce) and draws the sky as the background:
+  `SkyLight { sky: Color::srgb(0.5, 0.64, 0.86), horizon: Color::srgb(0.66, 0.76, 0.88), ground:
+  Color::srgb(0.29, 0.27, 0.21), brightness: 1200.0 }` (`show: false` keeps the clear colour as
+  the background). Without it, shaded sides get only the faint ambient light and look murky.
+  Brighter fills shadows more and tints them with the sky; about 1200-2000 suits a 5000-10000
+  lux sun. GPUs without compute shaders (WebGL2) get an even ambient light of its colours.
+- Textures get mipmaps and 16x anisotropic filtering on load, so they stay clean far away and at
+  glancing angles (the pixel look keeps single sharp levels).
 - Raytracing: `raytracing = true` (in `[render]` or a look file) adds raytraced lighting on GPUs
   that can, at the desktop and high levels; `z3d new --raytracing` writes it. Off by default.
   It's a setting apart from the look: any look may set it, and 3D looks with standard lighting
@@ -243,7 +252,10 @@ while it runs.
 
 - MSAA (`msaa2`, `msaa4`, `msaa8`; hd2d and toon's high level use `msaa4`) turns off effects that
   read depth (outlines), ambient occlusion and raytraced lighting; the log warns once. Use `fxaa`, `smaa` or `taa` to have them. TAA is 3D
-  only: 2D cameras get FXAA instead.
+  only: 2D cameras get FXAA instead. TAA is the smoothest in motion (thin lines, foliage) but
+  softens the picture; SMAA (realistic's) stays sharp; MSAA is as sharp without ambient occlusion.
+- Tone mapping: realistic uses `aces` (contrast and saturation); `agx` keeps hues truer in very
+  bright light but looks flatter; `khronos_neutral` keeps colours closest to their textures.
 - `bloom` needs `hdr = true`; the pixel, hd2d and toon looks have it off.
 - The background colour (the sky where nothing is drawn) is Bevy's `ClearColor` resource:
   `app.insert_resource(ClearColor(Color::srgb(0.02, 0.03, 0.08)))`. `DistanceFog` on the camera

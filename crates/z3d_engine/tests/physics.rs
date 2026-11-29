@@ -246,6 +246,33 @@ fn the_same_steps_give_the_same_result() {
     assert_eq!(run("same-a"), run("same-b"));
 }
 
+/// A heightfield written in a scene file, as small ones can be (terrain builds its own in
+/// code): 3 by 3 samples 2 apart, flat at 0.25, its centre 1 below the world's.
+const HEIGHTFIELD_SCENE: &str = r#"
+#World
+Children [
+    #Ground
+    Collider::Heightfield { heights: [0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25, 0.25], columns: 3, rows: 3, scale: Vec3 { x: 2.0, y: 1.0, z: 2.0 }, holes: [] }
+    Transform::from_xyz(0.0, -1.0, 0.0)
+    --
+    #Ball
+    RigidBody::Dynamic
+    Collider::Sphere { radius: 0.25 }
+    Transform::from_xyz(-1.5, 2.0, 1.5)
+]
+"#;
+
+#[test]
+fn a_heightfield_from_a_scene_file_holds_a_ball() {
+    let (mut app, find) = app_with("heightfield", HEIGHTFIELD_SCENE);
+    let (ground, ball) = (find("Ground"), find("Ball"));
+    assert!(matches!(app.world().get::<Collider>(ground), Some(Collider::Heightfield { columns: 3, rows: 3, .. })));
+    steps(&mut app, 180);
+    let y = position(&app, ball).y;
+    assert!((y + 0.5).abs() < 0.05, "the ball rests on the heightfield: y = {y}");
+    let hit = app.world_mut().run_system_once(|physics: Physics| physics.cast_ray(Vec3::new(1.1, 5.0, -0.7), Dir3::NEG_Y, 10.0, &default())).unwrap();
+    assert_eq!(hit.map(|h| (h.entity, (h.point.y * 1000.0).round() / 1000.0)), Some((ground, -0.75)), "a ray meets it where it's written");
+}
 
 /// `z3d physics`'s methods, as agents call them, on the same scene.
 #[cfg(feature = "agent")]

@@ -52,6 +52,7 @@ use bevy::prelude::*;
 use serde::Deserialize;
 
 mod characters;
+mod heightfield;
 mod joints;
 mod mesh;
 pub use characters::{CharacterController, CharacterState};
@@ -410,6 +411,24 @@ pub enum Collider {
     ConvexHullFromMesh,
     /// 3D. The triangles of the entity's `Mesh3d`, once it's loaded.
     TriMeshFromMesh,
+    /// 3D. Ground from a grid of heights, such as terrain: `columns` samples along X by `rows`
+    /// along Z, row after row (the sample at `column`, `row` is `heights[row * columns +
+    /// column]`). `scale.x` and `scale.z` are the distances between samples, and `scale.y`
+    /// multiplies each height.
+    ///
+    /// The grid is centred on the entity in X and Z, and heights are measured from its origin:
+    /// sample (`column`, `row`) is at `x = (column - (columns - 1) / 2) * scale.x`,
+    /// `y = height * scale.y`, `z = (row - (rows - 1) / 2) * scale.z`. Each square between four
+    /// samples is two triangles, split along the diagonal from sample (`column`, `row`) to
+    /// (`column + 1`, `row + 1`); every engine splits it the same way, so heights between
+    /// samples match.
+    ///
+    /// `holes` is empty (no holes) or has one entry per sample, in the same order as
+    /// `heights`: a `true` sample takes away every triangle it's a corner of, as a Terrain3D
+    /// hole does. For static (or kinematic) bodies: a dynamic body can't be made of one. Jolt
+    /// and PhysX keep heights in 16 bits: each to within a 65535th of the heightfield's height
+    /// range (1.5 cm over 1000 m).
+    Heightfield { heights: Vec<f32>, columns: u32, rows: u32, scale: Vec3, holes: Vec<bool> },
     /// 2D. A disc.
     Circle { radius: f32 },
     /// 2D. `half_size` from its centre to each side.
@@ -458,12 +477,46 @@ impl Collider {
             Collider::TriMesh { .. } => "TriMesh",
             Collider::ConvexHullFromMesh => "ConvexHullFromMesh",
             Collider::TriMeshFromMesh => "TriMeshFromMesh",
+            Collider::Heightfield { .. } => "Heightfield",
             Collider::Circle { .. } => "Circle",
             Collider::Rectangle { .. } => "Rectangle",
             Collider::Capsule2d { .. } => "Capsule2d",
             Collider::ConvexPolygon { .. } => "ConvexPolygon",
             Collider::Polyline { .. } => "Polyline",
         }
+    }
+
+    /// For a [`Collider::Heightfield`]: where sample (`column`, `row`) is, in the collider's
+    /// own space. `None` for other shapes, or a sample past the grid.
+    pub fn heightfield_point(&self, column: u32, row: u32) -> Option<Vec3> {
+        let Collider::Heightfield { heights, columns, rows, scale, .. } = self else { return None };
+        let height = *heights.get(usize::try_from(u64::from(row) * u64::from(*columns) + u64::from(column)).ok()?)?;
+        (column < *columns && row < *rows).then(|| heightfield::point(*columns, *rows, *scale, column, row, height))
+    }
+
+    /// For a [`Collider::Heightfield`]: its triangles, without the holes. Each is three sample
+    /// indices (`row * columns + column`), wound counter-clockwise seen from above. Empty for
+    /// other shapes, or a heightfield whose sizes don't add up.
+    pub fn heightfield_triangles(&self) -> Vec<[u32; 3]> {
+        let Collider::Heightfield { heights, columns, rows, scale, holes } = self else { return Vec::new() };
+        if heightfield::check(heights, *columns, *rows, *scale, holes).is_err() {
+            return Vec::new();
+        }
+        let (columns, rows) = (*columns, *rows);
+        let mut triangles = Vec::with_capacity(2 * (columns as usize - 1) * (rows as usize - 1));
+        for row in 0..rows - 1 {
+            for column in 0..columns - 1 {
+                let [z_side, x_side] = heightfield::triangles(columns, column, row);
+                let (z_gone, x_gone) = heightfield::holed(holes, columns, column, row);
+                if !z_gone {
+                    triangles.push(z_side);
+                }
+                if !x_gone {
+                    triangles.push(x_side);
+                }
+            }
+        }
+        triangles
     }
 }
 
@@ -828,5 +881,51 @@ mod tests {
         assert_eq!(settings("engine = \"physx\"\ngpu = \"on\"").unwrap().gpu, PhysicsGpu::On);
         assert!(settings("engine = \"jolt\"\ngpu = \"on\"").unwrap_err().contains("physx"));
         assert!(settings("engine = \"physx\"\ngpu = \"maybe\"").is_err());
+    }
+
+    fn ground(holes: Vec<bool>) -> Collider {
+        Collider::Heightfield { heights: vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0], columns: 3, rows: 3, scale: Vec3::new(1.0, 2.0, 1.0), holes }
+    }
+
+    #[test]
+    fn heightfields_are_centred_split_one_way_and_holed_by_samples() {
+        let field = ground(Vec::new());
+        assert_eq!(field.heightfield_point(0, 0), Some(Vec3::new(-1.0, 0.0, -1.0)));
+        assert_eq!(field.heightfield_point(1, 1), Some(Vec3::new(0.0, 2.0, 0.0)));
+        assert_eq!(field.heightfield_point(3, 0), None);
+        let triangles = field.heightfield_triangles();
+        assert_eq!(triangles.len(), 8);
+        // Square (0, 0): split from sample 0 to sample 4, the +Z side's triangle first.
+        assert_eq!(&triangles[..2], &[[0, 3, 4], [0, 4, 1]]);
+        let place = |i: u32| field.heightfield_point(i % 3, i / 3).unwrap();
+        for [a, b, c] in &triangles {
+            assert!((place(*b) - place(*a)).cross(place(*c) - place(*a)).y > 0.0, "every triangle faces up");
+        }
+        // The middle sample is a corner of six of the eight triangles.
+        let mut holes = vec![false; 9];
+        holes[4] = true;
+        assert_eq!(ground(holes).heightfield_triangles(), vec![[1, 5, 2], [3, 6, 7]]);
+    }
+
+    #[test]
+    fn heightfields_that_dont_add_up_say_why() {
+        let problem = |columns: u32, rows: u32, heights: &[f32], scale: Vec3, holes: &[bool]| heightfield::check(heights, columns, rows, scale, holes).unwrap_err();
+        assert!(problem(1, 3, &[0.0; 3], Vec3::ONE, &[]).contains("at least 2 columns"));
+        assert!(problem(3, 2, &[0.0; 5], Vec3::ONE, &[]).contains("needs 6 heights; it has 5"));
+        assert!(problem(2, 2, &[0.0; 4], Vec3::ONE, &[true]).contains("one per sample"));
+        assert!(problem(2, 2, &[0.0; 4], Vec3::new(1.0, 0.0, 1.0), &[]).contains("more than 0"));
+        assert!(problem(2, 2, &[0.0, f32::NAN, 0.0, 0.0], Vec3::ONE, &[]).contains("mark holes in `holes`"));
+        assert!(heightfield::check(&[0.0; 4], 2, 2, Vec3::ONE, &[false; 4]).is_ok());
+        assert!(Collider::Heightfield { heights: vec![0.0; 3], columns: 2, rows: 2, scale: Vec3::ONE, holes: Vec::new() }.heightfield_triangles().is_empty());
+    }
+
+    #[cfg(any(feature = "avian2d", feature = "rapier2d"))]
+    #[test]
+    fn a_heightfield_is_refused_in_2d() {
+        #[cfg(feature = "avian2d")]
+        let refused = avian::native_collider(&ground(Vec::new())).err();
+        #[cfg(feature = "rapier2d")]
+        let refused = rapier::native_collider(&ground(Vec::new())).err();
+        assert_eq!(refused.as_deref(), Some("`Collider::Heightfield` is a 3D shape, and this game's physics is 2D"));
     }
 }

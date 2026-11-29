@@ -121,6 +121,9 @@ pub const COMPLEX_SCRIPTS: &str = "complex_scripts";
 /// The `z3d_engine` feature for navigation (Recast and Detour).
 pub const NAVIGATION: &str = "navigation";
 
+/// The `z3d_engine` feature for terrain (the Terrain3D port).
+pub const TERRAIN: &str = "terrain";
+
 /// The `z3d_engine` features z3d.toml picks: the physics engine's, 3D drawing (unless
 /// `[render] 3d = false`), raytracing when `[render]` or one of the game's looks turns it on, and word lists for
 /// `[text] complex_scripts`.
@@ -137,6 +140,9 @@ pub fn wanted_features(settings: &Settings) -> Vec<&'static str> {
     }
     if settings.navigation.is_some() {
         wanted.push(NAVIGATION);
+    }
+    if settings.terrain.is_some() {
+        wanted.push(TERRAIN);
     }
     wanted
 }
@@ -364,6 +370,9 @@ pub fn sync_cargo_features(project: &Project, settings: &Settings, json: bool) -
     if wanted.contains(&NAVIGATION) {
         what.push_str(", navigation");
     }
+    if wanted.contains(&TERRAIN) {
+        what.push_str(", terrain");
+    }
     if json {
         emit(json!({ "event": "engine_features", "engine": settings.physics.as_ref().map(|p| p.engine.key()), "features": wanted }));
     } else {
@@ -395,7 +404,7 @@ pub fn with_features(text: &str, wanted: &[&str]) -> std::result::Result<Option<
         return Err("has no z3d_engine dependency".into());
     };
     let current: Vec<String> = features(dependency);
-    let managed = |feature: &str| FEATURES.contains(&feature) || [THREE_D, RAYTRACED, COMPLEX_SCRIPTS, NAVIGATION].contains(&feature);
+    let managed = |feature: &str| FEATURES.contains(&feature) || [THREE_D, RAYTRACED, COMPLEX_SCRIPTS, NAVIGATION, TERRAIN].contains(&feature);
     let mut new: Vec<String> = current.iter().filter(|f| !managed(f)).cloned().collect();
     new.extend(wanted.iter().map(|f| f.to_string()));
     if new == current {
@@ -489,6 +498,19 @@ mod tests {
         let words = with_features(&not, &["rapier3d", COMPLEX_SCRIPTS]).unwrap().unwrap();
         assert!(words.contains("\"complex_scripts\"]"), "{words}");
         assert!(with_features(&words, &["rapier3d"]).unwrap().unwrap().contains("features = [\"dev\", \"rapier3d\"]"));
+        let terrain = with_features(&words, &["rapier3d", TERRAIN]).unwrap().unwrap();
+        assert!(terrain.contains("features = [\"dev\", \"rapier3d\", \"terrain\"]"), "{terrain}");
+        assert!(with_features(&terrain, &["rapier3d"]).unwrap().unwrap().contains("features = [\"dev\", \"rapier3d\"]"));
+    }
+
+    #[test]
+    fn a_terrain_table_turns_terrain_on() {
+        let settings: Settings = toml::from_str("[terrain]\n").unwrap();
+        assert!(wanted_features(&settings).contains(&TERRAIN));
+        let settings: Settings = toml::from_str("[terrain]\ntarget = \"Player\"\n").unwrap();
+        assert!(wanted_features(&settings).contains(&TERRAIN));
+        let without: Settings = toml::from_str("").unwrap();
+        assert!(!wanted_features(&without).contains(&TERRAIN));
     }
 
     #[test]

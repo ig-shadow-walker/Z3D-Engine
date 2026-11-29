@@ -323,6 +323,9 @@ pub(crate) fn native_collider(collider: &Collider) -> Result<av::Collider, Strin
             }
             Some(av::Collider::trimesh(vertices.clone(), indices.clone()))
         }
+        Collider::Heightfield { heights, columns, rows, scale, holes } => {
+            Some(av::Collider::from(crate::heightfield::parry_shape(heights, *columns, *rows, *scale, holes)?))
+        }
         _ => None,
     };
     #[cfg(feature = "avian2d")]

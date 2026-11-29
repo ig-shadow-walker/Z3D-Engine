@@ -12,7 +12,7 @@
 use bevy::ecs::reflect::ReflectComponent;
 use bevy::prelude::*;
 use bevy::reflect::serde::TypedReflectSerializer;
-use bevy::reflect::TypeInfo;
+use bevy::reflect::{PartialReflect, TypeInfo, TypeRegistry};
 use bevy::remote::{BrpError, BrpResult};
 use serde_json::{Value, json};
 
@@ -24,6 +24,52 @@ pub use crate::scene::text::{address_of, distance, find_entity, to_bsn};
 
 
 
+
+/// A heightfield collider with more samples than this is summed up in descriptions instead of
+/// shown whole: terrain has a million or more, which would make a description megabytes long.
+const HEIGHTS_SHOWN: usize = 64;
+
+/// A value in BSN as descriptions show it: as [`to_bsn`] writes it, except a big heightfield
+/// collider, whose heights and holes are summed up (how many, their range and a checksum, so
+/// two snapshots still differ when the ground does).
+pub fn shown_bsn(value: &dyn PartialReflect, registry: &TypeRegistry, world: &World) -> String {
+    match value.try_downcast_ref::<z3d_physics::Collider>().and_then(heightfield_summary) {
+        Some((bsn, _)) => bsn,
+        None => to_bsn(value, registry, world),
+    }
+}
+
+/// A big heightfield collider summed up, in BSN and as JSON. `None` for other values.
+fn heightfield_summary(collider: &z3d_physics::Collider) -> Option<(String, Value)> {
+    let z3d_physics::Collider::Heightfield { heights, columns, rows, scale, holes } = collider else { return None };
+    if heights.len() <= HEIGHTS_SHOWN {
+        return None;
+    }
+    let (low, high) = heights.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), h| (low.min(*h), high.max(*h)));
+    // FNV-1a over the heights' bits and the holes.
+    let mut checksum: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in heights.iter().flat_map(|h| h.to_bits().to_le_bytes()).chain(holes.iter().map(|&hole| u8::from(hole))) {
+        checksum = (checksum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+    }
+    let holed = holes.iter().filter(|&&hole| hole).count();
+    let holes_bsn = if holes.is_empty() { "[]".to_string() } else { format!("[{holed} holes in {} samples]", holes.len()) };
+    let bsn = format!(
+        "Collider::Heightfield {{ heights: [{} heights from {low:?} to {high:?}, checksum {checksum:016x}], columns: {columns}, rows: {rows}, \
+         scale: Vec3 {{ x: {:?}, y: {:?}, z: {:?} }}, holes: {holes_bsn} }}",
+        heights.len(),
+        scale.x,
+        scale.y,
+        scale.z
+    );
+    let json_value = json!({ "Heightfield": {
+        "heights": { "count": heights.len(), "min": low, "max": high, "checksum": format!("{checksum:016x}") },
+        "columns": columns,
+        "rows": rows,
+        "scale": [scale.x, scale.y, scale.z],
+        "holes": { "count": holed, "samples": holes.len() },
+    }});
+    Some((bsn, json_value))
+}
 
 /// Components z3d keeps for itself, left out of descriptions.
 fn is_internal(type_path: &str) -> bool {
@@ -86,8 +132,11 @@ pub fn describe(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
         }
         let Some(reflect) = registration.data::<ReflectComponent>() else { continue };
         let Some(value) = reflect.reflect(world.entity(entity)) else { continue };
-        let bsn = to_bsn(value.as_partial_reflect(), &registry, world);
-        let json_value = serde_json::to_value(TypedReflectSerializer::new(value.as_partial_reflect(), &registry)).unwrap_or(Value::Null);
+        let summary = value.downcast_ref::<z3d_physics::Collider>().and_then(heightfield_summary);
+        let (bsn, json_value) = summary.unwrap_or_else(|| {
+            let bsn = to_bsn(value.as_partial_reflect(), &registry, world);
+            (bsn, serde_json::to_value(TypedReflectSerializer::new(value.as_partial_reflect(), &registry)).unwrap_or(Value::Null))
+        });
         components.push(json!({
             "type": registration.type_info().type_path_table().short_path(),
             "type_path": type_path,
@@ -215,7 +264,7 @@ pub fn snapshot(In(_): In<Option<Value>>, world: &mut World) -> BrpResult {
             }
             let Some(reflect) = registration.data::<ReflectComponent>() else { continue };
             if let Some(value) = reflect.reflect(world.entity(entity)) {
-                components.insert(short.to_string(), Value::String(to_bsn(value.as_partial_reflect(), &registry, world)));
+                components.insert(short.to_string(), Value::String(shown_bsn(value.as_partial_reflect(), &registry, world)));
             }
         }
         let key = match (world.get::<SceneEntity>(entity), world.get::<Name>(entity)) {

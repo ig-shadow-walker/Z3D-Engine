@@ -143,7 +143,7 @@ pub fn set_live(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     }
     let new_value = replacement.as_deref().unwrap_or(current.as_partial_reflect());
     reflect.insert(&mut world.entity_mut(entity), new_value, &registry);
-    let now = reflect.reflect(world.entity(entity)).map(|c| super::to_bsn(c.as_partial_reflect(), &registry, world));
+    let now = reflect.reflect(world.entity(entity)).map(|c| super::describe::shown_bsn(c.as_partial_reflect(), &registry, world));
     Ok(json!({ "address": super::address_of(world, entity), "component": now }))
 }
 

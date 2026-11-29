@@ -287,8 +287,14 @@ shadows = { map_size = 4096 }
     (
         "realistic",
         r#"name = "Realistic"
-about = "Physically based 3D: shadows, ambient occlusion, bloom, temporal anti-aliasing."
+about = "Physically based 3D: shadows, ambient occlusion, sharp SMAA edges, ACES colour, a touch of bloom."
 dimensions = 3
+# ACES keeps contrast and saturation (AgX, the base, keeps hues truer in very bright light but
+# looks flatter); SMAA keeps the picture sharp and works with ambient occlusion (taa is smoother
+# in motion but softer, msaa4 is as sharp but turns ambient occlusion off).
+tonemapping = "aces"
+anti_aliasing = "smaa"
+bloom = 0.05
 
 [mobile]
 anti_aliasing = "fxaa"

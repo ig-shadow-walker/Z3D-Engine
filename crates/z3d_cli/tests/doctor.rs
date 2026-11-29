@@ -64,13 +64,13 @@ fn reports_every_area_with_a_status_for_each_check() {
     let basics = ["engine", "rust"].iter().all(|id| section(&report, id).unwrap()["ready"] == true);
     assert_eq!(output.status.code(), Some(if basics { 0 } else { 1 }));
 
-    // Ready and not-ready targets together cover all five.
+    // Ready and not-ready targets together cover all six.
     let mut targets: Vec<String> = ["ready_targets", "not_ready_targets"]
         .iter()
         .flat_map(|key| report[key].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()))
         .collect();
     targets.sort();
-    assert_eq!(targets, ["android", "ios", "linux", "macos", "windows"]);
+    assert_eq!(targets, ["android", "ios", "linux", "macos", "web", "windows"]);
 
     let _ = fs::remove_dir_all(&dir);
 }

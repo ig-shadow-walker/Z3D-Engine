@@ -673,6 +673,39 @@ fn outline(collider: &Collider, aabb: Option<&Aabb>) -> Vec<(Vec3, Vec3)> {
                 lines.extend([(a, b), (b, c), (c, a)]);
             }
         }
+        Collider::Heightfield { columns, rows, holes, .. } => {
+            // Lines over the ground along rows and columns of samples: all of them on a small
+            // heightfield, every few on a big one (about 60,000 lines in all, as many as a big
+            // TriMesh draws). Lines touching a hole are left out, so holes show as gaps.
+            let (columns, rows) = (*columns, *rows);
+            let every = (2 * u64::from(columns) * u64::from(rows)).div_ceil(60_000).max(1) as usize;
+            let picked = |count: u32| -> Vec<u32> {
+                let mut picked: Vec<u32> = (0..count).step_by(every).collect();
+                if count > 0 && picked.last() != Some(&(count - 1)) {
+                    picked.push(count - 1);
+                }
+                picked
+            };
+            let solid = |c: u32, r: u32| holes.get(r as usize * columns as usize + c as usize) != Some(&true);
+            let mut segment = |a: (u32, u32), b: (u32, u32)| {
+                if let (Some(p), Some(q)) = (collider.heightfield_point(a.0, a.1), collider.heightfield_point(b.0, b.1))
+                    && solid(a.0, a.1)
+                    && solid(b.0, b.1)
+                {
+                    lines.push((p, q));
+                }
+            };
+            for row in picked(rows) {
+                for column in 1..columns {
+                    segment((column - 1, row), (column, row));
+                }
+            }
+            for column in picked(columns) {
+                for row in 1..rows {
+                    segment((column, row - 1), (column, row));
+                }
+            }
+        }
         // The mesh's bounds; the shape itself is made inside the physics engine.
         Collider::ConvexHullFromMesh | Collider::TriMeshFromMesh => {
             if let Some(aabb) = aabb {
@@ -723,5 +756,15 @@ mod tests {
         assert!((reach(Collider::Capsule { radius: 0.5, half_length: 1.0 }) - Vec3::new(0.5, 1.5, 0.5)).length() < 1e-4);
         assert_eq!(reach(Collider::Rectangle { half_size: Vec2::new(4.0, 1.0) }), Vec3::new(4.0, 1.0, 0.0));
         assert_eq!(outline(&Collider::Cuboid { half_size: Vec3::ONE }, None).len(), 12);
+        // A heightfield: 3 by 2 samples, 2 apart, centred, heights doubled; a hole drops the
+        // lines to its sample.
+        let ground = |holes: Vec<bool>| Collider::Heightfield { heights: vec![0.0, 1.0, 0.0, 0.0, 0.5, 0.0], columns: 3, rows: 2, scale: Vec3::new(2.0, 2.0, 2.0), holes };
+        assert_eq!(reach(ground(Vec::new())), Vec3::new(2.0, 2.0, 1.0));
+        assert_eq!(outline(&ground(Vec::new()), None).len(), 7);
+        assert_eq!(outline(&ground(vec![false, true, false, false, false, false]), None).len(), 4);
+        // A big one is drawn with fewer lines than it has squares.
+        let big = Collider::Heightfield { heights: vec![0.0; 1025 * 1025], columns: 1025, rows: 1025, scale: Vec3::ONE, holes: Vec::new() };
+        let lines = outline(&big, None).len();
+        assert!((30_000..=70_000).contains(&lines), "{lines} lines");
     }
 }

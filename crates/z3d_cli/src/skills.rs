@@ -75,6 +75,7 @@ pub const SKILLS: &[Skill] = skills![
     "z3d-animation",
     "z3d-particles",
     "z3d-navigation",
+    "z3d-terrain",
     "z3d-lighting-2d",
     "z3d-export",
     "z3d-aaa-director" ["progress-notes.md", "license.md"],
@@ -91,8 +92,11 @@ pub const SKILLS: &[Skill] = skills![
     "z3d-threejs-vfx" ["vfx-kit.md", "vfx-architecture.md", "vfx-recipes.md"],
     "z3d-threejs-ui" ["ui-patterns.md"],
     "z3d-threejs-audio",
+    "z3d-threejs-terrain",
     "z3d-threejs-qa" ["evidence.md", "debug.md"],
     "z3d-zetta" ["generating.md", "refining.md", "images.md", "library.md", "pipelines.md", "account-errors.md"],
+    "z3d-meshy" ["commands.md"],
+    "z3d-tripo" ["recipes.md"],
     "z3d-concept-style",
     "z3d-concept-character",
     "z3d-concept-environment",
@@ -140,9 +144,10 @@ impl Kind {
     }
 }
 
-/// A skill both kinds of game get: designing assets and making them with Zetta 3D.
+/// A skill both kinds of game get: designing assets, and making them with Zetta 3D (z3d's own
+/// service, first) or with Meshy or Tripo on the person's own key.
 pub fn shared(name: &str) -> bool {
-    name == "z3d-zetta" || name.starts_with("z3d-concept-")
+    name == "z3d-zetta" || name == "z3d-meshy" || name == "z3d-tripo" || name.starts_with("z3d-concept-")
 }
 
 /// The skills a game of `kind` gets.

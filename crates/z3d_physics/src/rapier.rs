@@ -320,6 +320,9 @@ pub(crate) fn native_collider(collider: &Collider) -> Result<rp::Collider, Strin
             }
             Some(rp::Collider::trimesh(vertices.clone(), indices.clone()).map_err(|e| format!("a TriMesh collider: {e}"))?)
         }
+        Collider::Heightfield { heights, columns, rows, scale, holes } => {
+            Some(rp::Collider::from(crate::heightfield::parry_shape(heights, *columns, *rows, *scale, holes)?))
+        }
         _ => None,
     };
     #[cfg(feature = "rapier2d")]

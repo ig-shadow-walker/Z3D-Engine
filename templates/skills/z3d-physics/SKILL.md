@@ -26,7 +26,10 @@ casts rays and reacts to collisions.
 - A body's shape is its colliders: on the body's entity, or on its children for a body made of
   several shapes. Sizes are in the entity's units and its `Transform` scale applies.
 - 3D games use the `Collider` shapes Sphere, Cuboid, Capsule, Cylinder, Cone, ConvexHull,
-  TriMesh, ConvexHullFromMesh and TriMeshFromMesh (the last two from the entity's `Mesh3d`).
+  TriMesh, ConvexHullFromMesh and TriMeshFromMesh (the last two from the entity's `Mesh3d`),
+  and Heightfield for terrain: `heights` row after row (`columns` along X, `rows` along Z),
+  `scale` the spacing (x, z) and height multiplier (y), centred on the entity, and `holes`
+  empty or one `true`/`false` per sample. Heightfields are for static or kinematic bodies.
   2D games (`dimensions = 2`) use Circle, Rectangle, Capsule2d, ConvexPolygon and Polyline.
   2D positions are still x,y,z; z is ignored.
 - Physics runs in fixed steps (`steps_per_second`, 60 by default) in `FixedPostUpdate`. After

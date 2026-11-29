@@ -11,7 +11,7 @@ use z3d_physics::{Collider, RigidBody, Sensor};
 use super::config::NavConfig;
 use super::detour::{self, AreaBox, Crowd, Filter, Link, NavMesh, TileConfig, TileData};
 use super::geometry::{self, Triangles};
-use super::{NavArea, NavIgnore, NavLink, NavObstacle, NavSurface};
+use super::{NavArea, NavGeometry, NavIgnore, NavLink, NavObstacle, NavSurface};
 
 pub struct KindState {
     // Dropped before the mesh it steers on.
@@ -134,6 +134,7 @@ pub fn gather(
     mut world: ResMut<NavWorld>,
     colliders: Query<(Entity, &Collider, &GlobalTransform, Option<&Mesh3d>, Has<NavIgnore>, Has<NavObstacle>, Option<&NavArea>, Has<NavSurface>, Has<Sensor>)>,
     surfaces: Query<(Entity, &Mesh3d, &GlobalTransform), (With<NavSurface>, Without<Collider>)>,
+    geometries: Query<(Entity, &NavGeometry), (Without<Collider>, Without<NavIgnore>)>,
     links: Query<(Entity, &NavLink, &GlobalTransform)>,
     targets: Query<(&Name, &GlobalTransform)>,
     bodies: Query<&RigidBody>,
@@ -215,6 +216,18 @@ pub fn gather(
         let tris = if two_d { Triangles { verts: tris.verts.iter().map(|v| Vec3::new(v.x, 0.0, v.y)).collect(), tris: tris.tris } } else { tris };
         let aabb = tris.aabb();
         if let Some(old) = world.sources.insert(entity, Source { tris: Arc::new(tris), aabb, key }) {
+            changed.push(old.aabb);
+        }
+        changed.push(aabb);
+    }
+    for (entity, geometry) in &geometries {
+        seen.insert(entity);
+        let key = geometry.version ^ 0x5bd1_e995;
+        if world.sources.get(&entity).is_some_and(|s| s.key == key) {
+            continue;
+        }
+        let aabb = geometry.triangles.aabb();
+        if let Some(old) = world.sources.insert(entity, Source { tris: geometry.triangles.clone(), aabb, key }) {
             changed.push(old.aabb);
         }
         changed.push(aabb);

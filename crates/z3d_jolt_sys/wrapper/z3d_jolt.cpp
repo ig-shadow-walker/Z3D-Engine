@@ -18,6 +18,7 @@
 #include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Collision/Shape/ScaledShape.h>
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/RayCast.h>
@@ -489,6 +490,34 @@ ZjShape *zj_shape_mesh(const float *vertices, uint32 vertex_count, const uint32 
 	for (uint32 i = 0; i < triangle_count; ++i)
 		tris.push_back(IndexedTriangle(triangles[3 * i], triangles[3 * i + 1], triangles[3 * i + 2]));
 	MeshShapeSettings settings(list, tris);
+	return Make(settings, error, error_len);
+}
+
+// Ground from a grid of heights: `columns` samples along X by `rows` along Z, row after row,
+// `sx` and `sz` apart, heights times `sy`, the grid centred in X and Z. `holes` (null for none)
+// has a byte per sample; a hole takes away every triangle it's a corner of, which is what
+// Jolt's "no collision" height does. Jolt splits each square along the diagonal from sample
+// (x, y) to (x + 1, y + 1), as z3d does. Jolt's grid is square and at least 4 samples a side,
+// so a grid that isn't is padded with holes on its +X or +Z side; nothing is resampled (Jolt
+// pads it again to a whole number of its blocks by itself).
+ZjShape *zj_shape_heightfield(const float *heights, const uint8 *holes, uint32 columns, uint32 rows, float sx, float sy, float sz, char *error, uint32 error_len) {
+	Start();
+	uint32 n = std::max({ columns, rows, 4u });
+	HeightFieldShapeSettings settings;
+	settings.mSampleCount = n;
+	settings.mOffset = Vec3(-0.5f * float(columns - 1) * sx, 0.0f, -0.5f * float(rows - 1) * sz);
+	settings.mScale = Vec3(sx, sy, sz);
+	// Jolt stores heights as steps of a 65535th of the height range, then packs each block of
+	// samples into fewer bits; 16 bits keeps every step (8, Jolt's default, can be off by a
+	// 255th of a block's range).
+	settings.mBitsPerSample = 16;
+	settings.mHeightSamples.resize(size_t(n) * n, HeightFieldShapeConstants::cNoCollisionValue);
+	for (uint32 row = 0; row < rows; ++row)
+		for (uint32 column = 0; column < columns; ++column) {
+			size_t i = size_t(row) * columns + column;
+			if (holes == nullptr || holes[i] == 0)
+				settings.mHeightSamples[size_t(row) * n + column] = heights[i];
+		}
 	return Make(settings, error, error_len);
 }
 

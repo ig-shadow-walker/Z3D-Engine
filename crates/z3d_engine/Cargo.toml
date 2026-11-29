@@ -40,6 +40,10 @@ complex_scripts = ["bevy/complex_script_segmentation"]
 # Navigation (Recast and Detour, built from source). z3d turns it on when z3d.toml has a
 # [navigation] table.
 navigation = ["dep:z3d_recast_sys"]
+# Terrain (src/terrain, a port of Terrain3D's core): heightmap regions drawn as a clipmap.
+# z3d turns it on when z3d.toml has a [terrain] table. It reads PNGs (the `image` crate the
+# workspace already has) and writes terrain.toml (toml's writer).
+terrain = ["3d", "dep:image", "toml/display"]
 # Timings of every system and drawing pass, written to trace-<process id>.json when the game
 # ends (open it in https://ui.perfetto.dev). For finding what makes a game slow; tracing
 # itself costs time, so leave it off in exported games.
@@ -84,6 +88,8 @@ serde = { workspace = true }
 toml = { workspace = true, default-features = false, features = ["parse", "serde", "preserve_order"] }
 serde_json = { workspace = true, optional = true }
 z3d_recast_sys = { path = "../z3d_recast_sys", optional = true }
+# Terrain maps and textures as PNG (terrain).
+image = { workspace = true, optional = true }
 # Font names, for `z3d text` (agent).
 skrifa = { version = "0.44", optional = true, default-features = false, features = ["std"] }
 
