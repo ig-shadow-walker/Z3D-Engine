@@ -31,6 +31,8 @@ let paused = Boolean(env.Z3D_PAUSED);
 let lastRequest = Date.now();
 let pageVersion = 0;
 let reloading = null;
+// A system's sandbox played in place of the game (`z3d open systems/telekinesis`), or none.
+let scene = null;
 
 function log(line) {
   process.stderr.write(line + "\n");
@@ -92,6 +94,9 @@ function pageUrl() {
   if (paused) params.set("z3d-paused", "1");
   if (seed !== null) params.set("z3d-seed", String(seed));
   if (env.Z3D_WEBGL) params.set("z3d-webgl", "1");
+  if (scene) params.set("z3d-scene", scene);
+  // No window: the game keeps to what gives the same result every time (cloth on the CPU).
+  if (headless) params.set("z3d-headless", "1");
   const query = params.toString();
   return base + (query ? "?" + query : "");
 }
@@ -101,6 +106,12 @@ async function load() {
   await page.waitForFunction(() => window.__z3d?.ready === true, null, { timeout: 120000 });
   pageVersion += 1;
 }
+
+const NO_NAVIGATION = "the game has no navigation: make it with `await Navigation.create(game)` (from src/z3d/navigation; see the z3d-threejs-navigation skill)";
+const NO_PHYSICS = "the game has no physics: make it with `await Physics.create(game)` (from src/z3d/physics; see the z3d-threejs-physics skill)";
+const NO_CLOTH = "the game has no cloth: add one with `await Cloth.add(physics, object, { file })` (from src/z3d/cloth; see the z3d-threejs-cloth skill)";
+// A `z3d physics` command, answered by the game's physics once the game makes it (src/z3d/physics).
+const physics = (name) => async (p) => bridge("command", { name, params: p, missing: NO_PHYSICS });
 
 async function bridge(name, params) {
   if (reloading) await reloading;
@@ -132,6 +143,31 @@ const handlers = {
   "z3d.audio": async () => bridge("audio"),
   "z3d.set_live": async (p) => bridge("setLive", p),
   "z3d.click": async (p) => bridge("click", p),
+  // Navigation answers these once the game makes it (src/z3d/navigation).
+  "z3d.nav": async (p) => bridge("command", { name: "nav", params: p, missing: NO_NAVIGATION }),
+  "z3d.nav_set": async (p) => bridge("command", { name: "nav_set", params: p, missing: NO_NAVIGATION }),
+  // `z3d physics` on its own says so when there's none, rather than failing.
+  "z3d.physics": async (p) => {
+    try {
+      return await bridge("command", { name: "physics", params: p, missing: NO_PHYSICS });
+    } catch (error) {
+      if (!String(error?.message ?? error).includes(NO_PHYSICS)) throw error;
+      return { engine: null, message: `T${NO_PHYSICS.slice(1)}.` };
+    }
+  },
+  "z3d.physics_ray": physics("physics_ray"),
+  "z3d.physics_cast": physics("physics_cast"),
+  "z3d.physics_overlaps": physics("physics_overlaps"),
+  "z3d.physics_touching": physics("physics_touching"),
+  "z3d.physics_push": physics("physics_push"),
+  "z3d.physics_gravity": physics("physics_gravity"),
+  "z3d.physics_events": physics("physics_events"),
+  "z3d.physics_outlines": physics("physics_outlines"),
+  // Cloth answers these once the game has one (src/z3d/cloth); before that the bridge
+  // reads cloth files and has the wind.
+  "z3d.cloth": async (p) => bridge("command", { name: "cloth", params: p, missing: NO_CLOTH }),
+  "z3d.cloth_set": async (p) => bridge("command", { name: "cloth_set", params: p, missing: NO_CLOTH }),
+  "z3d.cloth_check": async (p) => bridge("command", { name: "cloth_check", params: p, missing: NO_CLOTH }),
   "z3d.profile": async (p) => ({ ...(await bridge("profile", p)), headless }),
   "z3d.shot": async (p) => {
     if (reloading) await reloading;
@@ -144,8 +180,15 @@ const handlers = {
     // --from) and the screenshot is taken.
     await bridge("hold", { on: true });
     try {
+      const frame = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
+      // The first frame at a new size can come out empty (effects that read the frame's depth
+      // are a frame behind the new size): draw one to settle it, then the picture.
+      if (resize) {
+        await bridge("draw", { from: p?.from ?? null, at: p?.at ?? null });
+        await frame();
+      }
       await bridge("draw", { from: p?.from ?? null, at: p?.at ?? null });
-      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(null)))));
+      await frame();
       fs.mkdirSync(path.dirname(p.path), { recursive: true });
       await page.screenshot({ path: p.path, type: "png" });
     } finally {
@@ -159,14 +202,27 @@ const handlers = {
     return { id: shots, width: w, height: h };
   },
   "z3d.shot_status": async () => ({ done: true }),
-  "z3d.scene_status": async () => ({ files: { "index.html": { version: pageVersion } }, loading_animators: 0 }),
+  "z3d.scene_status": async () => ({ files: { [scene ?? "index.html"]: { version: pageVersion } }, loading_animators: 0 }),
+  "z3d.open_scene": async (p) => {
+    // A sandbox's folder under src/game (`systems/telekinesis`), or none for the game itself.
+    const want = typeof p?.scene === "string" && p.scene ? p.scene.replace(/^src\/game\//, "").replace(/\/sandbox\.ts$/, "").replace(/\/$/, "") : null;
+    const changed = want !== scene;
+    scene = want;
+    if (changed) {
+      reloading = load().finally(() => {
+        reloading = null;
+      });
+      await reloading;
+    }
+    return { scene: scene ?? "index.html", changed, start_scene: "index.html" };
+  },
   "z3d.reload": async () => {
     // Afresh from the files, with z3d holding the clock: a playtest's start.
     paused = true;
     reloading = load().finally(() => {
       reloading = null;
     });
-    return { reloaded: ["index.html"] };
+    return { reloaded: [scene ?? "index.html"] };
   },
 };
 

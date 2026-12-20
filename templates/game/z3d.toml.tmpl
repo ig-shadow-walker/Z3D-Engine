@@ -75,3 +75,12 @@ pause = ["Escape", "gamepad:Start"]
 # reads assets/terrain/<name>/terrain.toml and its region files (`z3d docs terrain`).
 # [terrain]
 # target = "Player"   # the entity the detail follows; default: the camera
+
+# Cloth (3D games): capes, skirts, flags and curtains that hang, swing and blow about. With
+# this table, z3d builds cloth into the game; `z3d cloth new <name>` adds it and starts a cloth
+# file, used in a scene as `Cloth { file: "cloth/<name>.cloth.toml" }` (`z3d docs cloth`).
+# [wind] is the wind cloth feels; the game can change it any time.
+# [cloth]
+# [wind]
+# direction = [1, 0, 0]   # where it blows to
+# speed = 4.0             # metres a second (2 a breeze, 8 a strong wind)

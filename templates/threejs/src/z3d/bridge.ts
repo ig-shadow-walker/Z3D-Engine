@@ -24,7 +24,7 @@ function status(game: Game) {
 }
 
 // A value as z3d writes it: `2.0`, `true`, `"text"`, `Visibility::Hidden`, `[1, 2]`,
-// `Vec3 { x: 1.0, y: 2.0, z: 0.0 }`.
+// `Vec3 { x: 1.0, y: 2.0, z: 0.0 }`, `Friction(0.2)`.
 function parseValue(text: unknown): unknown {
   if (typeof text !== "string") return text;
   const t = text.trim();
@@ -33,11 +33,18 @@ function parseValue(text: unknown): unknown {
   } catch {
     // Not JSON.
   }
-  const struct = t.match(/^[A-Za-z_][\w:]*\s*(\{[\s\S]*\})$/);
-  const body = struct ? struct[1] : t.startsWith("{") ? t : null;
+  // A component that wraps one value: `Mass(2.0)` is `{ 0: 2 }`.
+  const wrapped = t.match(/^[A-Za-z_][\w:]*\s*\(([\s\S]*)\)$/);
+  if (wrapped) return { 0: parseValue(wrapped[1]) };
+  const struct = t.match(/^([A-Za-z_][\w:]*)\s*(\{[\s\S]*\})$/);
+  const body = struct ? struct[2] : t.startsWith("{") ? t : null;
   if (body) {
     try {
-      return JSON.parse(body.replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":'));
+      // Values inside lose their type's name (`half_size: Vec3 { ... }`), and field names get quotes.
+      const fields: unknown = JSON.parse(body.replace(/[A-Za-z_][\w:]*\s*(?=\{)/g, "").replace(/([{,]\s*)([A-Za-z_]\w*)\s*:/g, '$1"$2":'));
+      // A variant with fields (`Collider::Sphere { radius: 0.5 }`) keeps its name: `{ Sphere: { radius: 0.5 } }`.
+      const path = struct ? struct[1].split("::") : [];
+      return path.length > 1 ? { [path[path.length - 1]]: fields } : fields;
     } catch {
       // Not a struct either.
     }
@@ -46,13 +53,31 @@ function parseValue(text: unknown): unknown {
   return path[path.length - 1];
 }
 
+// The fields of a value written as a variant with fields (`{ Sphere: { radius: 0.5 } }`), which
+// are reached without naming the variant (`Collider.radius`), as in Z3D.
+function variantFields(value: Record<string, unknown>): Record<string, unknown> | null {
+  const keys = Object.keys(value);
+  const inner = keys.length === 1 && /^[A-Z]/.test(keys[0]) ? value[keys[0]] : null;
+  return inner !== null && typeof inner === "object" ? (inner as Record<string, unknown>) : null;
+}
+
 function setPath(target: Record<string, unknown>, path: string[], value: unknown): void {
   let at: Record<string, unknown> = target;
-  for (const key of path.slice(0, -1)) {
+  // `.0` is the one value of a component that wraps one: a vector kept as itself here
+  // (`LinearVelocity.0.y`).
+  const parts = path.filter((key, i) => !(key === "0" && i === 0 && !("0" in target) && !Array.isArray(target)));
+  if (parts.length === 0) {
+    if (typeof value !== "object" || value === null) throw new Error("give its fields, such as Vec3 { x: 0.0, y: 5.0, z: 0.0 }");
+    Object.assign(target, value);
+    return;
+  }
+  for (const key of parts.slice(0, -1)) {
+    if (!(key in at)) at = variantFields(at) ?? at;
     if (typeof at[key] !== "object" || at[key] === null) throw new Error(`there's no \`${key}\``);
     at = at[key] as Record<string, unknown>;
   }
-  const last = path[path.length - 1];
+  const last = parts[parts.length - 1];
+  if (!(last in at)) at = variantFields(at) ?? at;
   const current = at[last];
   if (current !== null && typeof current === "object" && typeof value === "object" && value !== null) {
     Object.assign(current, value);
@@ -87,9 +112,14 @@ function setLive(game: Game, params: Params) {
     } else if (component === "Visibility") {
       target.visible = value === "Visible" || value === true || value === "Inherited";
     } else {
-      const data = target.userData[component] as Record<string, unknown> | undefined;
-      if (!data) throw new Error(`${address} has no ${component}`);
-      if (field.length === 0) Object.assign(data, value);
+      const data = target.userData[component] as Record<string, unknown> | string | undefined;
+      if (data === undefined) throw new Error(`${address} has no ${component}`);
+      // A component that's one name (`RigidBody::Static`), or changes from or to one
+      // (`Collider::TriMeshFromMesh`), is replaced; others have their fields set.
+      const whole = typeof data !== "object" || typeof value !== "object" || value === null || variantFields(value as Record<string, unknown>) !== null;
+      if (field.length === 0 && whole) target.userData[component] = value;
+      else if (field.length === 0) Object.assign(data, value);
+      else if (typeof data !== "object") throw new Error(`${address}'s ${component} is ${JSON.stringify(data)}: it has no fields`);
       else setPath(data, field, value);
     }
   } else {
@@ -119,6 +149,18 @@ export function install(game: Game): void {
       else if (action === "step") {
         game.clock.controlled = true;
         const steps = Math.max(0, Number(params.steps ?? 1));
+        if (game.settlers.length > 0) {
+          // What a step leaves on its way back from the graphics card comes in before the
+          // next one, so each step is seen as it is in play.
+          return (async () => {
+            for (let i = 0; i < steps; i++) {
+              game.tick(STEP);
+              await Promise.all(game.settlers.map((settle) => settle()));
+            }
+            game.draw();
+            return status(game);
+          })();
+        }
         for (let i = 0; i < steps; i++) game.tick(STEP);
         game.draw();
       }
@@ -157,6 +199,15 @@ export function install(game: Game): void {
       return { played: audio && !(audio instanceof THREE.Object3D) && !(audio instanceof HTMLElement) ? (audio.played ?? {}) : {} };
     },
     setLive: (params: Params) => setLive(game, params),
+    // A command a part of the runtime answers (`Game.commands`), or what to do without it.
+    command: (params: Params) => {
+      const name = String(params.name);
+      const run = game.commands.get(name);
+      if (run) return run((params.params ?? {}) as Params);
+      // A game with no cloth yet still reads cloth files and has the wind (`z3d cloth check`, `z3d cloth wind`).
+      if (name === "cloth" || name === "cloth_set" || name === "cloth_check") return import("./cloth/check").then((cloth) => cloth.withoutCloth(name, (params.params ?? {}) as Params));
+      throw new Error(typeof params.missing === "string" ? params.missing : `the game doesn't answer ${name}`);
+    },
     click: (params: Params) => {
       const address = String(params.entity);
       const target = find(game.scene, game.camera, address);

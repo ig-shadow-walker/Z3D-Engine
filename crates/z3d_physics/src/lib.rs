@@ -4,8 +4,8 @@
 //!
 //! ```toml
 //! [physics]
-//! engine = "rapier"       # "rapier" (the default), "avian", "jolt" or "physx"
-//! dimensions = 3          # 2 or 3; Jolt and PhysX are 3D only
+//! engine = "jolt"         # 3D games: "jolt" (the default) or "physx"; 2D games: "rapier"
+//! dimensions = 3          # 2 or 3
 //! ```
 //!
 //! Whichever engine it is, scene files and game code use the components here:
@@ -39,14 +39,14 @@
 //! pixels: `length_unit` in the settings). Physics runs in fixed steps, 60 a second by
 //! default, in `FixedPostUpdate`; with the same inputs and seed it gives the same results.
 //!
-//! Each engine's own features are there too: the engine's crate is re-exported (for
-//! example `avian3d`, `bevy_rapier3d` or z3d's Jolt and PhysX bindings `z3d_jolt_sys` and `z3d_physx_sys`), and its components can be used in scene files by
-//! name.
+//! Each engine's own features are there too: the engine's crate is re-exported (z3d's Jolt
+//! and PhysX bindings `z3d_jolt_sys` and `z3d_physx_sys`, or `bevy_rapier2d`, whose components
+//! can be used in scene files by name).
 
 // Without a physics engine, the helpers the engines share go unused.
-#![cfg_attr(not(any(feature = "avian3d", feature = "avian2d", feature = "rapier3d", feature = "rapier2d", feature = "jolt", feature = "physx")), allow(dead_code))]
+#![cfg_attr(not(any(feature = "jolt", feature = "physx", feature = "rapier2d")), allow(dead_code))]
 
-#[cfg(not(any(feature = "avian3d", feature = "avian2d", feature = "rapier3d", feature = "rapier2d", feature = "jolt", feature = "physx")))]
+#[cfg(not(any(feature = "jolt", feature = "physx", feature = "rapier2d")))]
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use serde::Deserialize;
@@ -59,22 +59,17 @@ pub use characters::{CharacterController, CharacterState};
 pub use joints::{Joint, JointFrames, JointKind, JointMotor, JointState};
 pub use mesh::collider_from_mesh;
 
-#[cfg(any(feature = "avian3d", feature = "avian2d"))]
-mod avian;
-#[cfg(feature = "avian2d")]
-pub use avian2d;
-#[cfg(feature = "avian3d")]
-pub use avian3d;
-#[cfg(any(feature = "rapier3d", feature = "rapier2d"))]
+#[cfg(feature = "rapier2d")]
 mod rapier;
 #[cfg(feature = "rapier2d")]
 pub use bevy_rapier2d;
-#[cfg(feature = "rapier3d")]
-pub use bevy_rapier3d;
 #[cfg(any(feature = "jolt", feature = "physx"))]
 mod native;
 #[cfg(feature = "jolt")]
 pub use z3d_jolt_sys;
+/// Cloth in the physics world (Jolt's soft bodies), for the engine's cloth module.
+#[cfg(feature = "jolt")]
+pub use native::cloth;
 #[cfg(feature = "physx")]
 pub use z3d_physx_sys;
 
@@ -94,9 +89,10 @@ pub mod prelude {
 /// The `[physics]` settings in `z3d.toml`. Without them, a game has no physics engine.
 /// While physics runs, they're also a resource.
 #[derive(Resource, Deserialize, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "RawSettings")]
 pub struct PhysicsSettings {
-    /// Which physics engine the game uses.
+    /// Which physics engine the game uses. Left out, it's Jolt for a 3D game and Rapier for
+    /// a 2D one.
     pub engine: PhysicsEngine,
     /// 2 or 3.
     pub dimensions: u8,
@@ -117,12 +113,44 @@ pub struct PhysicsSettings {
 impl Default for PhysicsSettings {
     fn default() -> Self {
         PhysicsSettings {
-            engine: PhysicsEngine::Rapier,
+            engine: PhysicsEngine::Jolt,
             dimensions: 3,
             gravity: None,
             steps_per_second: 60,
             length_unit: 1.0,
             gpu: PhysicsGpu::Off,
+        }
+    }
+}
+
+/// `[physics]` as it's written: `engine` may be left out.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawSettings {
+    engine: Option<PhysicsEngine>,
+    dimensions: u8,
+    gravity: Option<[f32; 3]>,
+    steps_per_second: u32,
+    length_unit: f32,
+    gpu: PhysicsGpu,
+}
+
+impl Default for RawSettings {
+    fn default() -> Self {
+        let PhysicsSettings { dimensions, gravity, steps_per_second, length_unit, gpu, .. } = PhysicsSettings::default();
+        RawSettings { engine: None, dimensions, gravity, steps_per_second, length_unit, gpu }
+    }
+}
+
+impl From<RawSettings> for PhysicsSettings {
+    fn from(raw: RawSettings) -> Self {
+        PhysicsSettings {
+            engine: raw.engine.unwrap_or(PhysicsEngine::default_for(raw.dimensions)),
+            dimensions: raw.dimensions,
+            gravity: raw.gravity,
+            steps_per_second: raw.steps_per_second,
+            length_unit: raw.length_unit,
+            gpu: raw.gpu,
         }
     }
 }
@@ -169,24 +197,27 @@ pub struct PhysicsDevice {
     pub gpu: Option<String>,
 }
 
-/// The physics engines a game can pick.
+/// The physics engines a game can pick: Jolt or PhysX for a 3D game, Rapier for a 2D one.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PhysicsEngine {
-    Avian,
-    Rapier,
     Jolt,
     Physx,
+    Rapier,
 }
 
 impl PhysicsEngine {
     pub fn name(self) -> &'static str {
         match self {
-            PhysicsEngine::Avian => "Avian",
-            PhysicsEngine::Rapier => "Rapier",
             PhysicsEngine::Jolt => "Jolt",
             PhysicsEngine::Physx => "PhysX",
+            PhysicsEngine::Rapier => "Rapier",
         }
+    }
+
+    /// The engine a game gets when `[physics]` names none: Jolt in 3D, Rapier in 2D.
+    pub fn default_for(dimensions: u8) -> PhysicsEngine {
+        if dimensions == 2 { PhysicsEngine::Rapier } else { PhysicsEngine::Jolt }
     }
 }
 
@@ -197,10 +228,10 @@ impl PhysicsSettings {
             return Err(format!("[physics] dimensions is {}; it's 2 or 3.", self.dimensions));
         }
         if self.dimensions == 2 && matches!(self.engine, PhysicsEngine::Jolt | PhysicsEngine::Physx) {
-            return Err(format!(
-                "[physics] {} is 3D only; 2D games use engine = \"avian\" or \"rapier\".",
-                self.engine.name()
-            ));
+            return Err(format!("[physics] {} is 3D only; 2D games use engine = \"rapier\".", self.engine.name()));
+        }
+        if self.dimensions == 3 && self.engine == PhysicsEngine::Rapier {
+            return Err("[physics] Rapier is for 2D games (dimensions = 2); 3D games use engine = \"jolt\" or \"physx\".".into());
         }
         if !(1..=1000).contains(&self.steps_per_second) {
             return Err(format!("[physics] steps_per_second is {}; it's from 1 to 1000.", self.steps_per_second));
@@ -219,25 +250,19 @@ impl PhysicsSettings {
 
     /// The Cargo feature of `z3d_engine` that builds this engine in.
     pub fn feature(&self) -> &'static str {
-        match (self.engine, self.dimensions) {
-            (PhysicsEngine::Avian, 2) => "avian2d",
-            (PhysicsEngine::Avian, _) => "avian3d",
-            (PhysicsEngine::Rapier, 2) => "rapier2d",
-            (PhysicsEngine::Rapier, _) => "rapier3d",
-            (PhysicsEngine::Jolt, _) => "jolt",
-            (PhysicsEngine::Physx, _) => "physx",
+        match self.engine {
+            PhysicsEngine::Jolt => "jolt",
+            PhysicsEngine::Physx => "physx",
+            PhysicsEngine::Rapier => "rapier2d",
         }
     }
 
     /// The default settings for the engine this game is built with (see [`COMPILED`]).
     pub fn compiled() -> Option<Self> {
         let (engine, dimensions) = match COMPILED? {
-            "avian3d" => (PhysicsEngine::Avian, 3),
-            "avian2d" => (PhysicsEngine::Avian, 2),
-            "rapier3d" => (PhysicsEngine::Rapier, 3),
-            "rapier2d" => (PhysicsEngine::Rapier, 2),
             "jolt" => (PhysicsEngine::Jolt, 3),
             "physx" => (PhysicsEngine::Physx, 3),
+            "rapier2d" => (PhysicsEngine::Rapier, 2),
             _ => return None,
         };
         Some(PhysicsSettings { engine, dimensions, ..default() })
@@ -250,31 +275,19 @@ impl PhysicsSettings {
 }
 
 /// The physics engine built into this game (by the `z3d_engine` feature z3d turns on).
-pub const COMPILED: Option<&str> = if cfg!(feature = "avian3d") {
-    Some("avian3d")
-} else if cfg!(feature = "avian2d") {
-    Some("avian2d")
-} else if cfg!(feature = "rapier3d") {
-    Some("rapier3d")
-} else if cfg!(feature = "rapier2d") {
-    Some("rapier2d")
-} else if cfg!(feature = "jolt") {
+pub const COMPILED: Option<&str> = if cfg!(feature = "jolt") {
     Some("jolt")
 } else if cfg!(feature = "physx") {
     Some("physx")
+} else if cfg!(feature = "rapier2d") {
+    Some("rapier2d")
 } else {
     None
 };
 
 const _: () = assert!(
-    (cfg!(feature = "avian3d") as u8
-        + cfg!(feature = "avian2d") as u8
-        + cfg!(feature = "rapier3d") as u8
-        + cfg!(feature = "rapier2d") as u8
-        + cfg!(feature = "jolt") as u8
-        + cfg!(feature = "physx") as u8)
-        <= 1,
-    "a game has one physics engine: turn on one of z3d_engine's features avian3d, avian2d, rapier3d, rapier2d, jolt and physx"
+    (cfg!(feature = "jolt") as u8 + cfg!(feature = "physx") as u8 + cfg!(feature = "rapier2d") as u8) <= 1,
+    "a game has one physics engine: turn on one of z3d_engine's features jolt, physx and rapier2d"
 );
 
 // ---------------------------------------------------------------------------------------
@@ -716,12 +729,14 @@ pub struct ShapeHit {
     pub normal: Vec3,
 }
 
-#[cfg(any(feature = "avian3d", feature = "avian2d"))]
-pub use avian::Physics;
-#[cfg(any(feature = "rapier3d", feature = "rapier2d"))]
+#[cfg(feature = "rapier2d")]
 pub use rapier::Physics;
 #[cfg(any(feature = "jolt", feature = "physx"))]
 pub use native::Physics;
+/// The physics step of a 3D game, in `FixedPostUpdate`: systems `.before(PhysicsStep)` set
+/// things for the coming step, systems `.after(PhysicsStep)` read its results.
+#[cfg(any(feature = "jolt", feature = "physx"))]
+pub use native::NativeSystems as PhysicsStep;
 
 /// Questions to the physics engine. Every engine answers the same methods:
 ///
@@ -734,14 +749,14 @@ pub use native::Physics;
 /// In 2D games positions and directions are still `Vec3`s; `z` is ignored.
 // (This one is for games without a physics engine, no `[physics]` in z3d.toml: nothing is
 // ever hit. Each engine has its own, with the same methods, documented here.)
-#[cfg(not(any(feature = "avian3d", feature = "avian2d", feature = "rapier3d", feature = "rapier2d", feature = "jolt", feature = "physx")))]
+#[cfg(not(any(feature = "jolt", feature = "physx", feature = "rapier2d")))]
 #[derive(SystemParam)]
 pub struct Physics<'w, 's> {
     gravity: Res<'w, Gravity>,
     _state: Local<'s, ()>,
 }
 
-#[cfg(not(any(feature = "avian3d", feature = "avian2d", feature = "rapier3d", feature = "rapier2d", feature = "jolt", feature = "physx")))]
+#[cfg(not(any(feature = "jolt", feature = "physx", feature = "rapier2d")))]
 impl Physics<'_, '_> {
     pub fn cast_ray(&self, _origin: Vec3, _direction: Dir3, _max_distance: f32, _filter: &PhysicsFilter) -> Option<RayHit> {
         None
@@ -841,9 +856,7 @@ impl Plugin for PhysicsPlugin {
             // On the CPU, unless PhysX finds a graphics card (native.rs).
             .init_resource::<PhysicsDevice>();
         joints::add_shared_joint_systems(app);
-        #[cfg(any(feature = "avian3d", feature = "avian2d"))]
-        app.add_plugins(avian::AvianBackend { settings: settings.clone() });
-        #[cfg(any(feature = "rapier3d", feature = "rapier2d"))]
+        #[cfg(feature = "rapier2d")]
         app.add_plugins(rapier::RapierBackend { settings: settings.clone() });
         #[cfg(any(feature = "jolt", feature = "physx"))]
         app.add_plugins(native::NativeBackend { settings: settings.clone() });
@@ -863,7 +876,11 @@ mod tests {
     #[test]
     fn settings_pick_one_engine_and_check_it() {
         let default = settings("").unwrap();
-        assert_eq!((default.engine, default.dimensions, default.feature()), (PhysicsEngine::Rapier, 3, "rapier3d"));
+        assert_eq!((default.engine, default.dimensions, default.feature()), (PhysicsEngine::Jolt, 3, "jolt"));
+        // Without an engine named: Jolt in 3D, Rapier in 2D.
+        let flat = settings("dimensions = 2").unwrap();
+        assert_eq!((flat.engine, flat.feature()), (PhysicsEngine::Rapier, "rapier2d"));
+        assert!(settings("engine = \"rapier\"").unwrap_err().contains("Rapier is for 2D games"));
         assert_eq!(default.gravity(), Vec3::new(0.0, -9.81, 0.0));
         let pixels = settings("engine = \"rapier\"\ndimensions = 2\nlength_unit = 100.0").unwrap();
         assert_eq!(pixels.feature(), "rapier2d");
@@ -871,9 +888,10 @@ mod tests {
         assert_eq!(settings("engine = \"physx\"").unwrap().feature(), "physx");
         let error = settings("engine = \"jolt\"\ndimensions = 2").unwrap_err();
         assert!(error.contains("Jolt is 3D only"), "{error}");
-        assert!(settings("engine = \"havok\"").unwrap_err().contains("avian"));
+        assert!(settings("engine = \"havok\"").unwrap_err().contains("jolt"));
+        assert!(settings("engine = \"avian\"").is_err());
         assert!(settings("dimensions = 4").unwrap_err().contains("2 or 3"));
-        assert!(settings("enigne = \"avian\"").unwrap_err().contains("engine"));
+        assert!(settings("enigne = \"jolt\"").unwrap_err().contains("engine"));
         // Physics on a graphics card is PhysX's: off unless a game asks, and "on" only with PhysX.
         assert_eq!(default.gpu, PhysicsGpu::Off);
         assert_eq!(settings("engine = \"physx\"").unwrap().gpu, PhysicsGpu::Off);
@@ -919,12 +937,9 @@ mod tests {
         assert!(Collider::Heightfield { heights: vec![0.0; 3], columns: 2, rows: 2, scale: Vec3::ONE, holes: Vec::new() }.heightfield_triangles().is_empty());
     }
 
-    #[cfg(any(feature = "avian2d", feature = "rapier2d"))]
+    #[cfg(feature = "rapier2d")]
     #[test]
     fn a_heightfield_is_refused_in_2d() {
-        #[cfg(feature = "avian2d")]
-        let refused = avian::native_collider(&ground(Vec::new())).err();
-        #[cfg(feature = "rapier2d")]
         let refused = rapier::native_collider(&ground(Vec::new())).err();
         assert_eq!(refused.as_deref(), Some("`Collider::Heightfield` is a 3D shape, and this game's physics is 2D"));
     }

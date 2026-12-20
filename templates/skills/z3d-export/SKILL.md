@@ -79,8 +79,9 @@ installs each platform's tools itself, the first time a build needs them, into `
    shows what's installed and its size; `z3d toolchain clean --dry-run` what could go.
 6. The web: `z3d build --target web` compiles the game to WebAssembly and writes `dist/web/`.
    It needs WebGPU in the browser (recent Chrome, Edge and Safari; Firefox where it's on).
-   Browsers can't run Jolt, PhysX or navigation: pick rapier or avian in `[physics]`, and leave
-   out `[navigation]`. Saves and players' settings last for the browser session only. Try it
+   The export doesn't build Jolt, PhysX or navigation: a game goes to the web without
+   `[physics]` (2D games keep Rapier) and without `[navigation]`. A web game that needs 3D
+   physics is made with three.js, which has Jolt built in. Saves and players' settings last for the browser session only. Try it
    with `python3 -m http.server -d dist/web 8000`, then open http://localhost:8000, and play
    it once before hosting. Hosting is the person's step: itch.io (zip the folder), Netlify,
    GitHub Pages, their own server serving `.wasm` as `application/wasm`.

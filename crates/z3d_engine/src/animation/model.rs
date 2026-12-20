@@ -309,9 +309,12 @@ fn collect_bones(world: &World, entity: Entity, parent_rotation: Quat, out: &mut
     if let (Some(target), Some(name)) = (world.get::<AnimationTargetId>(entity), world.get::<Name>(entity)) {
         out.push(Bone { entity, name: name.to_string(), target: *target, rest, parent_rotation });
     }
+    // The node `z3d zetta import` wraps a model in only places it (its facing): bones under it
+    // are measured from below it, as in the file the clip came from.
+    let turn = if world.get::<Name>(entity).is_some_and(|n| retarget::is_placing(n.as_str())) { Quat::IDENTITY } else { rest.rotation };
     if let Some(children) = world.get::<Children>(entity) {
         for child in children.iter().collect::<Vec<_>>() {
-            collect_bones(world, child, parent_rotation * rest.rotation, out);
+            collect_bones(world, child, parent_rotation * turn, out);
         }
     }
 }

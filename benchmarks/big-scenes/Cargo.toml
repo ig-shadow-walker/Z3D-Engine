@@ -12,9 +12,7 @@ wgpu = { version = "30", default-features = false }
 
 [features]
 # The physics engine (one per build, as in games): run.sh --physics picks it.
-default = ["rapier"]
-avian = ["z3d_engine/avian3d"]
-rapier = ["z3d_engine/rapier3d"]
+default = ["jolt"]
 jolt = ["z3d_engine/jolt"]
 physx = ["z3d_engine/physx"]
 # Writes trace-<pid>.json with every system's and render pass's timings, for finding where

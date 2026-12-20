@@ -4,6 +4,7 @@
 //
 //   const game = await Game.create(canvas, { input: { move: ["WASD", "gamepad:LeftStick"] } });
 //   game.each((time) => { ... });   // every tick, in the order added
+//   game.late((time) => { ... });   // every tick, after all of those (poses are final)
 //   game.start();
 //
 // While the game is developed, z3d's bridge (bridge.ts, left out of `z3d build --target web`)
@@ -72,7 +73,15 @@ export class Game {
   pipeline: THREE.RenderPipeline | null = null;
   // Set by z3d while it takes a picture: the loop doesn't draw over it.
   holdDrawing = false;
+  // z3d commands parts of the runtime answer while the game is developed, by name
+  // (navigation's `nav` and `nav_set`): the bridge passes them on.
+  readonly commands = new Map<string, (params: Record<string, unknown>) => unknown>();
+  // What z3d waits for after each step it takes the game through itself (`z3d step`, a
+  // playtest's `wait`): work that comes back a frame or two later in play (cloth simulated
+  // on the graphics card).
+  readonly settlers: (() => Promise<void>)[] = [];
   private readonly systems: System[] = [];
+  private readonly lateSystems: System[] = [];
   private readonly drawers: ((camera: THREE.PerspectiveCamera) => void)[] = [];
   private readonly shakeOn = new ShakeOn();
   private lastFrame = 0;
@@ -120,12 +129,20 @@ export class Game {
     this.systems.push(system);
   }
 
-  // One tick of the game: input, then every system, then feel.
+  // Runs `system` every tick after all the `each` systems, in the order added: for work that
+  // needs the tick's final poses, whatever order the game's own systems were added in (an
+  // outfit's cloth steps here, after the game's animation mixers have updated).
+  late(system: System): void {
+    this.lateSystems.push(system);
+  }
+
+  // One tick of the game: input, then every system, then the late ones, then feel.
   tick(realSeconds: number): void {
     const started = performance.now();
     this.input.update();
     this.clock.advance(realSeconds);
     for (const system of this.systems) system(this.time);
+    for (const system of this.lateSystems) system(this.time);
     this.shake.settle(this.clock.feelDelta);
     this.input.afterTick();
     this.stats.add(this.stats.updates, performance.now() - started);

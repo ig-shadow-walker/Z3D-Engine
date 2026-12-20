@@ -36,7 +36,10 @@ z3d zetta image generate -p "a treasure chest, iron bands, a big gold lock, thre
 
 Draw two or three takes, let the person pick, and adjust with `z3d zetta image edit`. One clear
 three-quarter view on a plain background is enough for most props; add a back view for
-asymmetric ones.
+asymmetric ones. On a free account the pictures come out of its 10 free ones: draw fewer takes.
+
+The prop's inventory icon or pickup sprite comes from the chosen concept:
+`z3d zetta image tool cutout art/concepts/chest-2.png --target "the chest"` (a transparent PNG).
 
 ## 4. The model
 

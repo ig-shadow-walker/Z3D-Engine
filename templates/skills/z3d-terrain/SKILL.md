@@ -225,6 +225,14 @@ of Terrain3D's core; `z3d terrain` is its editor, as commands. A terrain is a fo
    ```
    Texture ids are their order here (grass 0, rock 1), so set `auto_base_texture = 1` and
    `auto_overlay_texture = 0` under `[material]`, and use these ids in recipes and brushes.
+   The pack has ten ground types (grass, dry grass, dirt, mud, sand, gravel, forest floor, snow,
+   two rocks: its z3d-pack-terrain skill lists the files). A texture of your own from any PBR
+   set (ambientCG, Poly Haven, your own) writes `<name>_alb_ht.png` and `<name>_nrm_rgh.png`
+   (`--normal-dx` for DirectX normals, `--smoothness` for gloss maps; every texture in a
+   terrain must be the same size):
+   ```bash
+   z3d terrain pack-texture --albedo color.png --height height.png --normal normal_gl.png --roughness rough.png --size 1024 --out assets/terrain/textures/moss
+   ```
 6. Holes for caves and tunnels: `z3d terrain hole` (or a recipe's `hole` layer, which lasts
    through generating) removes the ground's triangles around each pixel in it (drawn, collision
    and navmesh alike); put a cave mesh there and rocks round the opening to hide the seams. The

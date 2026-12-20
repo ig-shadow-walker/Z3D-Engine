@@ -3,8 +3,8 @@
 //! page that starts it and the game's assets beside it, in dist/web. Any static web host
 //! serves it.
 //!
-//! What a browser can't run is refused before building: Jolt and PhysX (C++), and navigation
-//! (Recast, C++). Saves and players' settings last for the browser session only.
+//! What the export can't build is refused before building: Jolt and PhysX (C++), and
+//! navigation (Recast, C++). Saves and players' settings last for the browser session only.
 
 use std::fs;
 use std::io::Write as _;
@@ -134,7 +134,7 @@ fn check_web_settings(settings: &crate::settings::Settings) -> Result<()> {
     if let Some(physics) = &settings.physics {
         if matches!(physics.engine, crate::physics::PhysicsEngine::Jolt | crate::physics::PhysicsEngine::Physx) {
             return Err(format!(
-                "{} is C++ and doesn't run in web browsers: for the web, pick rapier or avian in z3d.toml's [physics] (they behave much alike).",
+                "{} is C++, which Z3D's web export doesn't build: a web build needs a game without [physics] (or a 2D game, on Rapier). For 3D physics on the web, three.js games have Jolt built in.",
                 physics.engine.name()
             ));
         }

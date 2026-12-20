@@ -11,6 +11,7 @@ mod download;
 mod engine;
 mod model;
 mod export;
+mod fbx;
 mod host;
 mod input;
 mod looks;
@@ -50,7 +51,7 @@ use engine::{Engine, Project};
     name = "z3d",
     version,
     about = "Create, run and export Z3D games, and three.js web games.",
-    after_help = "In a three.js game (z3d.toml: engine = \"threejs\") these work: new, run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, call, skills, and terrain new, generate, import, export, info and map. The others are Z3D's engine's and say so."
+    after_help = "In a three.js game (z3d.toml: engine = \"threejs\") these work: new, run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, nav, playtest, profile, stop, call, skills, and terrain new, generate, import, export, info and map. The others are Z3D's engine's and say so."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -72,11 +73,11 @@ enum Command {
     New {
         /// Folder to create. The game is named after it, for example `my-game`.
         path: PathBuf,
-        /// The physics engine: `rapier` (the default), `avian`, `jolt`, `physx` (NVIDIA's,
-        /// with GPU features on NVIDIA graphics cards only) or `none`. Changeable later in
-        /// z3d.toml's [physics].
-        #[arg(long, value_enum, default_value = "rapier")]
-        physics: physics::Choice,
+        /// The physics engine. 3D games: `jolt` (the default) or `physx` (NVIDIA's, with GPU
+        /// features on NVIDIA graphics cards only). 2D games (the pixel and hd2d looks):
+        /// `rapier`. Or `none`. Changeable later in z3d.toml's [physics].
+        #[arg(long, value_enum)]
+        physics: Option<physics::Choice>,
         /// How the game looks: `pixel` (pixel art), `hd2d` (crisp 2D), `toon` (cel-shaded 3D
         /// with outlines) or `realistic` (the default). Changeable later in z3d.toml's [render].
         #[arg(long, default_value = "realistic", value_parser = ["pixel", "hd2d", "toon", "realistic"])]
@@ -313,6 +314,18 @@ enum Command {
         #[arg(long, global = true)]
         json: bool,
     },
+    /// The game's cloth: start a cloth file (`z3d cloth new cape`); give a character's model a
+    /// cape (`z3d cloth cape --character hero`); in the running game, every cloth (how
+    /// stretched it is, whether it has settled, vertices inside its body), the wind
+    /// (`z3d cloth wind --speed 6`), cloth drawn as the simulation sees it (`z3d cloth draw`),
+    /// and the shapes fitted to a cloth's wearer (`z3d cloth colliders Hero`).
+    Cloth {
+        #[command(subcommand)]
+        action: Option<ClothCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
     /// The game's terrain: make one (`z3d terrain new hills`), generate it from its recipe
     /// (`z3d terrain generate`), see it from above (`z3d terrain map height`), and sculpt and
     /// paint it in the running game (`z3d terrain raise 10,20 --size 30`, `z3d terrain paint
@@ -456,6 +469,9 @@ enum Command {
     /// - particles: `expect_particles = { address = "Fire", min = 10, max = 500 }`;
     /// - navigation: `nav = { address = "Guard", to = "Door" }`, `expect_arrived = "Guard"`,
     ///   `expect_reachable = { from = "Guard", to = "Door", reachable = true }`;
+    /// - cloth: `wind = { speed = 6.0, direction = [1, 0, 0] }`, `cloth = { address = "Hero",
+    ///   reset = true }` (or `hold = true`), `expect_cloth = { address = "Hero", settled = true,
+    ///   max_stretch = 0.1, inside_body = 0 }` (or `moving = true`);
     /// - 2D lighting: `expect_light = { at = "Thief", max = 0.2 }`.
     ///
     /// Top level: `description`, `seed` (random numbers, default 0).
@@ -510,6 +526,16 @@ enum Command {
     },
     /// Reload scenes from their files (all of them, or one), dropping changes made with
     /// `z3d set --live`.
+    /// Play a scene in place of the start scene in the running game, such as a system's sandbox
+    /// scene (`z3d open scenes/systems/telekinesis.bsn`); with no scene, back to the start scene.
+    /// Restarting the game also goes back.
+    Open {
+        /// The scene file, from assets/.
+        scene: Option<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     Reload {
         /// The scene, such as `scenes/main.bsn`.
         scene: Option<String>,
@@ -578,12 +604,16 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// What's in a glTF model (.glb or .gltf), without running the game: its scenes (the
-    /// `#Scene0` part of its asset path), animation clips and their lengths, meshes, skeletons,
-    /// and its size.
+    /// What's in a glTF model (.glb or .gltf) or an FBX, without running the game: its scenes
+    /// (the `#Scene0` part of its asset path), animation clips and their lengths, meshes,
+    /// skeletons, and its size.
     Model {
-        /// The model file, such as assets/models/fox.glb.
+        /// The model file, such as assets/models/fox.glb (or an .fbx).
         file: PathBuf,
+        /// With an FBX: also write it as a GLB here, with its textures, skeleton and animations
+        /// inside (an FBX of animations alone gives a file of clips an .anim.toml can use).
+        #[arg(long, value_name = "FILE")]
+        glb: Option<PathBuf>,
         /// Print one JSON object on stdout.
         #[arg(long)]
         json: bool,
@@ -1290,6 +1320,36 @@ enum TerrainCommand {
     },
     /// The terrain's files: regions, size, heights, textures.
     Info,
+    /// Make a terrain texture from ordinary PBR maps (as ambientCG or Poly Haven give them):
+    /// writes <out>_alb_ht.png (colour + height) and <out>_nrm_rgh.png (normal + roughness), packed
+    /// as Terrain3D packs them. Works in any folder.
+    PackTexture {
+        /// The colour (albedo, diffuse) map.
+        #[arg(long)]
+        albedo: PathBuf,
+        /// The height (displacement) map; without it, height 0.5.
+        #[arg(long)]
+        height: Option<PathBuf>,
+        /// The normal map, OpenGL style (+Y up); without it, flat.
+        #[arg(long)]
+        normal: Option<PathBuf>,
+        /// The roughness map; without it, fully rough.
+        #[arg(long)]
+        roughness: Option<PathBuf>,
+        /// The normal map is DirectX style (-Y): flip its green.
+        #[arg(long)]
+        normal_dx: bool,
+        /// The roughness map is a gloss or smoothness map: invert it.
+        #[arg(long)]
+        smoothness: bool,
+        /// The pictures' size in pixels (default: the colour map's). Every texture of one terrain
+        /// must be the same size.
+        #[arg(long)]
+        size: Option<u32>,
+        /// Where and under what name, such as assets/terrain/textures/sand.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// A picture of the terrain from above: height, slope, control or texture.
     Map {
         #[arg(value_enum)]
@@ -1356,6 +1416,95 @@ enum LightCommand {
     Lit,
     /// The ambient light: r,g,b from 0 to 1.
     Ambient { color: String },
+}
+
+#[derive(Subcommand)]
+enum ClothCommand {
+    /// One cloth (its address), with its collider shapes.
+    Show { entity: String },
+    /// Start a cloth file (assets/cloth/<name>.cloth.toml) and turn cloth on in z3d.toml.
+    New {
+        name: String,
+        /// What it is: cape, skirt, flag or curtain.
+        #[arg(long, default_value = "cape")]
+        kind: String,
+    },
+    /// Read every cloth file as the running game would, and say what's wrong with each.
+    Check,
+    /// Give a character's model a cape: a mesh hung from its shoulders down its back, on the
+    /// model's own skeleton and kept off its body, written as a new .glb beside the model
+    /// with a cloth file that holds it by its top row
+    /// (`z3d cloth cape --character hero --length 1.2`).
+    Cape {
+        /// The character's model: a .glb's path, or its name among the game's assets.
+        #[arg(long)]
+        character: String,
+        /// Metres from the shoulders to its hem, at the model's own size.
+        #[arg(long, default_value_t = 1.2)]
+        length: f64,
+        /// Metres across (default: as wide as the shoulders).
+        #[arg(long)]
+        width: Option<f64>,
+        /// The mesh's name in the model.
+        #[arg(long, default_value = "Cape")]
+        name: String,
+        /// Metres between its vertices: smaller folds finer and costs more (0.06 makes a
+        /// 1.2 m cape of about 170 vertices; 0.03, about 600).
+        #[arg(long, default_value_t = 0.06)]
+        spacing: f64,
+        /// The bone at the left shoulder, when the bones' names don't say (with --right).
+        #[arg(long)]
+        left: Option<String>,
+        /// The bone at the right shoulder.
+        #[arg(long)]
+        right: Option<String>,
+        /// Where the model with the cape is written (default: <model>-cape.glb beside it).
+        #[arg(long)]
+        out: Option<String>,
+        /// Write it into the model's own file; the model as it was is kept as <model>.glb.bak.
+        #[arg(long)]
+        in_place: bool,
+    },
+    /// The shapes a cloth collides with beside the game's physics bodies.
+    Colliders {
+        entity: String,
+        /// Write the shapes fitted to its wearer into its cloth file, to change by hand.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Put a cloth back on its animation, at rest.
+    Reset { entity: String },
+    /// Hold a whole cloth on its animation (it stops simulating).
+    Hold { entity: String },
+    /// Let a held cloth go again.
+    Release { entity: String },
+    /// Draw cloth over the game as the simulation sees it: edges, held vertices, collider
+    /// shapes (pictures show them).
+    Draw,
+    /// Stop drawing it.
+    Hide,
+    /// The wind; with options, change it while the game runs (z3d.toml's [wind] sets it for good).
+    Wind {
+        /// Where it blows to: x,y,z.
+        #[arg(long, allow_hyphen_values = true)]
+        direction: Option<String>,
+        /// Metres a second (2 a breeze, 8 a strong wind, 20 a storm).
+        #[arg(long)]
+        speed: Option<f32>,
+        /// 0 steady ... 1 rising and falling by its whole speed.
+        #[arg(long)]
+        gusts: Option<f32>,
+        /// About how long a gust lasts.
+        #[arg(long)]
+        gust_seconds: Option<f32>,
+        /// Swirls that differ from place to place, as a share of its speed.
+        #[arg(long)]
+        turbulence: Option<f32>,
+        /// Metres a second the air stirs at with no wind (0.08; at 0 a flag with no wind
+        /// stands out like a board instead of drooping).
+        #[arg(long)]
+        drift: Option<f32>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1783,11 +1932,24 @@ fn main() -> ExitCode {
             (Some(Target::Web), Some(WebEngine::Threejs)) => threejs::new_game(&path, false).and_then(|code| add_new_packs(&path, &packs, code)),
             (Some(Target::Web), Some(WebEngine::Z3d)) => {
                 let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
-                match physics.engine() {
-                    Some(physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) => {
-                        Err("Jolt and PhysX don't run in web browsers: pick rapier (the default) or avian for a web game.".into())
-                    }
-                    engine => new_game(&path, engine, look, raytracing).and_then(|()| add_new_packs(&path, &packs, 0)),
+                // Jolt and PhysX are C++, which Z3D's web export doesn't build: a 3D game made
+                // for the web starts without physics unless told otherwise.
+                let engine = match physics {
+                    None if !look.is_2d() => None,
+                    choice => physics::Choice::engine(choice, dimensions_of(look)),
+                };
+                match engine {
+                    Some(physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) => Err(
+                        "Jolt and PhysX don't run in Z3D's web export. For 3D physics on the web, make the game with three.js (`--engine threejs`, with Jolt built in); a Z3D web game is made with `--physics none`, or 2D with rapier."
+                            .into(),
+                    ),
+                    engine => new_game(&path, engine, look, raytracing)
+                        .map(|()| {
+                            if physics.is_none() && engine.is_none() {
+                                println!("Note: Z3D's web export doesn't build Jolt or PhysX, so this game starts without physics. For 3D physics on the web, three.js games (`--engine threejs`) have Jolt built in.");
+                            }
+                        })
+                        .and_then(|()| add_new_packs(&path, &packs, 0)),
                 }
             }
             (Some(other), _) if other != Target::Web => Err(format!(
@@ -1796,7 +1958,7 @@ fn main() -> ExitCode {
             )),
             _ => {
                 let look = z3d_presets::Look::parse(&look).expect("clap checks the look");
-                new_game(&path, physics.engine(), look, raytracing).and_then(|()| add_new_packs(&path, &packs, 0))
+                new_game(&path, physics::Choice::engine(physics, dimensions_of(look)), look, raytracing).and_then(|()| add_new_packs(&path, &packs, 0))
             }
         },
         Command::Describe { address, all, json: as_json } => {
@@ -1883,6 +2045,24 @@ fn main() -> ExitCode {
         Command::Terrain { action, terrain: which, json: as_json } => {
             json = as_json;
             terrain_command(action, which, as_json)
+        }
+        Command::Cloth { action, json: as_json } => {
+            json = as_json;
+            let action = match action {
+                None => agent::ClothAction::Show { entity: None },
+                Some(ClothCommand::Show { entity }) => agent::ClothAction::Show { entity: Some(entity) },
+                Some(ClothCommand::New { name, kind }) => agent::ClothAction::New { name, kind },
+                Some(ClothCommand::Check) => agent::ClothAction::Check,
+                Some(ClothCommand::Cape { character, length, width, name, spacing, left, right, out, in_place }) => agent::ClothAction::Cape(agent::ClothCape { character, length, width, name, spacing, left, right, out, in_place }),
+                Some(ClothCommand::Colliders { entity, write }) => agent::ClothAction::Colliders { entity, write },
+                Some(ClothCommand::Reset { entity }) => agent::ClothAction::Reset { entity },
+                Some(ClothCommand::Hold { entity }) => agent::ClothAction::Hold { entity, hold: true },
+                Some(ClothCommand::Release { entity }) => agent::ClothAction::Hold { entity, hold: false },
+                Some(ClothCommand::Draw) => agent::ClothAction::Draw { show: true },
+                Some(ClothCommand::Hide) => agent::ClothAction::Draw { show: false },
+                Some(ClothCommand::Wind { direction, speed, gusts, gust_seconds, turbulence, drift }) => agent::ClothAction::Wind { direction, speed, gusts, gust_seconds, turbulence, drift },
+            };
+            agent::cloth(action, as_json)
         }
         Command::Nav { action, json: as_json } => {
             json = as_json;
@@ -2017,6 +2197,10 @@ fn main() -> ExitCode {
             json = as_json;
             agent::stop(as_json)
         }
+        Command::Open { scene, json: as_json } => {
+            json = as_json;
+            agent::open(scene.as_deref(), as_json)
+        }
         Command::Reload { scene, json: as_json } => {
             json = as_json;
             agent::reload(scene.as_deref(), as_json)
@@ -2043,9 +2227,9 @@ fn main() -> ExitCode {
                 skills::command(true, force, json)
             }
         },
-        Command::Model { file, json: as_json } => {
+        Command::Model { file, glb, json: as_json } => {
             json = as_json;
-            model::command(&file, as_json)
+            model::command(&file, glb.as_deref(), as_json)
         }
         Command::Docs { topic, item, json: as_json } => {
             json = as_json;
@@ -2160,7 +2344,7 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
     let refuse = |what: &str, json: bool| -> Option<(engine::Result<u8>, bool)> {
         Some((
             Err(format!(
-                "{what} is for Z3D games; this is a three.js game (its z3d.toml says engine = \"threejs\"). For three.js games z3d has: run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, playtest, profile, stop, skills, and terrain's commands on files (terrain new, generate, import, export, info, map); the game's own code is in src/."
+                "{what} is for Z3D games; this is a three.js game (its z3d.toml says engine = \"threejs\"). For three.js games z3d has: run, check, build --target web, shot, query, describe, set --live, pause, step, resume, press, click, nav, physics, cloth, playtest, profile, stop, skills, and terrain's commands on files (terrain new, generate, import, export, info, map); the game's own code is in src/."
             )),
             json,
         ))
@@ -2197,7 +2381,11 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
         | Command::Resume { .. }
         | Command::Press { .. }
         | Command::Click { .. }
+        | Command::Nav { .. }
+        | Command::Physics { .. }
+        | Command::Cloth { .. }
         | Command::Playtest { .. }
+        | Command::Open { .. }
         | Command::Profile { .. }
         | Command::Stop { .. }
         | Command::Call { .. }
@@ -2217,16 +2405,14 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
         | Command::Zetta(_)
         | Command::Meshy(_)
         | Command::Tripo(_) => None,
-        Command::Physics { json, .. } => refuse("`z3d physics`", *json),
         Command::Look { json, .. } => refuse("`z3d look`", *json),
         Command::Render { json, .. } => refuse("`z3d render`", *json),
         Command::Save { json, .. } | Command::Load { json, .. } | Command::Saves { json, .. } => refuse("Z3D's save games", *json),
         Command::Text { json, .. } => refuse("`z3d text`", *json),
-        Command::Nav { json, .. } => refuse("`z3d nav`", *json),
         // A terrain's files are the same in both kinds of game: the commands on files work here
         // (in public/terrain/); sculpting and painting need Z3D's running engine.
         Command::Terrain {
-            action: Some(TerrainCommand::New { .. } | TerrainCommand::Generate { .. } | TerrainCommand::Import { .. } | TerrainCommand::Export { .. } | TerrainCommand::Info | TerrainCommand::Map { .. }),
+            action: Some(TerrainCommand::New { .. } | TerrainCommand::Generate { .. } | TerrainCommand::Import { .. } | TerrainCommand::Export { .. } | TerrainCommand::Info | TerrainCommand::Map { .. } | TerrainCommand::PackTexture { .. }),
             ..
         } => None,
         Command::Terrain { json, .. } => Some((
@@ -2286,6 +2472,11 @@ fn add_new_packs(path: &std::path::Path, names: &[String], code: u8) -> engine::
     packs::add_to(&project, skills::Kind::of(&project.dir), names, None, false, false)
 }
 
+/// 2 for the looks that make 2D games, else 3.
+fn dimensions_of(look: z3d_presets::Look) -> u8 {
+    if look.is_2d() { 2 } else { 3 }
+}
+
 fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, look: z3d_presets::Look, raytracing: bool) -> engine::Result<()> {
     let created = new::create(path, physics, look, raytracing)?;
     println!(
@@ -2314,6 +2505,9 @@ fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, loo
     println!("Coding agents: AGENTS.md and {} skills (in .agents/skills and .claude/skills).", skills::SKILLS.len());
     if let Some(engine) = physics {
         physics::notices(&physics::PhysicsSettings { engine, ..Default::default() }, false);
+        if matches!(engine, physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) {
+            println!("The first build downloads {}'s source and compiles it, which takes a few minutes once.", engine.name());
+        }
     }
     println!();
     println!("Next:");
@@ -2443,6 +2637,10 @@ fn terrain_command(action: Option<TerrainCommand>, which: Option<String>, json: 
         Some(TerrainCommand::Import { file, scale, offset, at, raw_size }) => return terrain::import(&terrain::project()?, which_ref, &file, scale, offset, at.as_deref(), raw_size.as_deref(), json),
         Some(TerrainCommand::Export { file, map }) => return terrain::export(&terrain::project()?, which_ref, &file, map, json),
         Some(TerrainCommand::Info) => return terrain::info(&terrain::project()?, which_ref, json),
+        Some(TerrainCommand::PackTexture { albedo, height, normal, roughness, normal_dx, smoothness, size, out }) => {
+            let input = terrain::pack_texture::PackInput { albedo, height, normal, roughness, normal_dx, smoothness, size };
+            return terrain::pack_texture::pack_texture(&input, &out, json);
+        }
         Some(TerrainCommand::Map { kind, out, size }) => return terrain::picture(&terrain::project()?, which_ref, kind, out.as_deref(), size, json),
     };
     agent::terrain(live, which.map(|w| if w.contains('/') { w } else { format!("terrain/{w}") }), json)

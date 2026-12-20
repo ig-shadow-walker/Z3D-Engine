@@ -1,6 +1,6 @@
 ---
 name: z3d-threejs-project
-description: How a three.js game made with z3d is laid out and run - the Vite + TypeScript project, z3d's runtime in src/z3d (Game, systems and the clock, input actions, seeded random numbers, components, state and data-z3d elements z3d's tools see), and z3d's commands for it (run, check, shot, query, describe, set --live, pause, step, press, click, playtest, profile, build --target web). Use when starting work in a three.js game, adding code, finding things in the running game, or when a command doesn't do what you expect.
+description: How a three.js game made with z3d is laid out and run - the Vite + TypeScript project, z3d's runtime in src/z3d (Game, systems and the clock, input actions, seeded random numbers, components, state and data-z3d elements z3d's tools see), and z3d's commands for it (run, check, shot, query, describe, set --live, pause, step, press, click, nav, physics, playtest, profile, build --target web). Use when starting work in a three.js game, adding code, finding things in the running game, or when a command doesn't do what you expect.
 ---
 
 # three.js projects
@@ -13,9 +13,12 @@ commands as Z3D's own games: pictures, queries, a paused clock, presses and play
 
 - `src/main.ts`: makes the `Game` with its input actions and starts it.
 - `src/game/`: the game's code. Split it by owner: player, threats, rules and score, camera,
-  feedback, HUD.
+  feedback, HUD. Reusable mechanics are systems in `src/game/systems/`, each with a sandbox
+  that `z3d open systems/<name>` plays (z3d-threejs-systems).
 - `src/z3d/`: z3d's runtime. `z3d skills update` keeps it up to date; don't edit it. It has the
-  VFX kit in `src/z3d/vfx/` (z3d-threejs-vfx) and `dispose()`, which frees what removed things
+  VFX kit in `src/z3d/vfx/` (z3d-threejs-vfx), terrain in `src/z3d/terrain/`
+  (z3d-threejs-terrain), navigation in `src/z3d/navigation/` (z3d-threejs-navigation), physics
+  in `src/z3d/physics/` (z3d-threejs-physics) and `dispose()`, which frees what removed things
   hold on the GPU.
 - `public/`: models, textures, sounds, fonts, served as they are: `public/models/ship.glb` is
   loaded as `models/ship.glb`.
@@ -118,7 +121,9 @@ commands as Z3D's own games: pictures, queries, a paused clock, presses and play
   starting and playing 30 steps in a browser without errors. Fix what it reports first.
 - `z3d query "<query>" --show <Component.field>` and `z3d describe <address>`: the same
   query language as Z3D games (`name:`, `tag:`, `in:`, comparisons, `&&`, `||`, `!`).
-- `z3d playtest <file>` and `--twice` (z3d-threejs-qa); `z3d profile` (z3d-threejs-render).
+- `z3d playtest <file>` and `--twice` (z3d-threejs-qa); `z3d profile` (z3d-threejs-render);
+  `z3d nav` once the game makes navigation (z3d-threejs-navigation); `z3d physics` once it
+  makes physics (z3d-threejs-physics).
 - `z3d call z3d.hello`: whether the game draws with `webgpu` or `webgl2`.
 - `.z3d/background.log`: the browser's console from the game z3d runs in the background.
 

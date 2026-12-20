@@ -1,6 +1,6 @@
 ---
 name: z3d-threejs-terrain
-description: Big landscapes in a three.js game made with z3d - z3d's terrain (src/z3d/terrain, a port of Terrain3D and of the Z3D engine's terrain) loading the same terrain files as Z3D games (terrain.toml and each region's height, control and colour maps), made with z3d terrain new and generated from a recipe (z3d terrain generate, import, export, info, map), the clipmap that follows the camera, ground textures from the terrain pack or z3d's procedural ones, the autoshader, holes, debug views, height and normal queries for standing things on the ground, Rapier colliders, and keeping it fast on the web. Use for terrain, landscapes, heightmaps, hills and mountains, ground snapping, or open worlds.
+description: Big landscapes in a three.js game made with z3d - z3d's terrain (src/z3d/terrain, a port of Terrain3D and of the Z3D engine's terrain) loading the same terrain files as Z3D games (terrain.toml and each region's height, control and colour maps), made with z3d terrain new and generated from a recipe (z3d terrain generate, import, export, info, map), the clipmap that follows the camera, ground textures from the terrain pack or z3d's procedural ones, the autoshader, holes, debug views, height and normal queries for standing things on the ground, colliders for z3d's physics, and keeping it fast on the web. Use for terrain, landscapes, heightmaps, hills and mountains, ground snapping, or open worlds.
 ---
 
 # Terrain (three.js)
@@ -47,6 +47,11 @@ z3d terrain export out.r32
 - A recipe's `[[scatter]]` rules (grass, rocks) need Z3D's engine, which runs the instancer:
   here `generate` says it skipped them and leaves the regions' `.instances.bin` as they are. To
   scatter, generate the folder in a Z3D game and copy it here.
+- `pack-texture` makes a ground texture from any PBR set (the pair `[[textures]]` names; every
+  texture in a terrain the same size); the terrain pack has ten ready ones:
+  ```bash
+  z3d terrain pack-texture --albedo color.png --height height.png --normal normal_gl.png --roughness rough.png --size 1024 --out public/terrain/textures/moss
+  ```
 - `map` draws the files from above (height, slope, control, texture), one pixel a vertex, with
   the corners' coordinates; `info` prints regions, bounds, heights, textures, holes.
 - Sculpting and painting live (`z3d terrain raise`, `paint`, `hole`, `instances`...) are Z3D's:
@@ -149,27 +154,30 @@ between regions), `blend_sharpness`, the debug views (`debug_view = "heightmap"`
 `"control_texture"`, `"autoshader"` and the rest) and overlays (`show_slope`, `show_contours`,
 `show_region_grid`, `show_vertex_grid`). Unknown keys are refused, as in the Z3D engine.
 
-## Collisions with Rapier
+## Collisions
 
-The terrain doesn't need a physics package: `terrain.height` is the ground for characters that
-snap to it. With Rapier (the person's call: z3d-threejs-gameplay's `references/physics.md`),
-`terrain.colliders` adds one static collider per region, holes cut out, seams closed:
+The terrain doesn't need physics: `terrain.height` is the ground for characters that snap to
+it. With z3d's physics (z3d-threejs-physics), `terrain.colliders()` makes the ground solid:
 
-```ts rapier
-import RAPIER from "@dimforge/rapier3d-compat";
-await RAPIER.init();
-const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
-// Exactly Z3D's ground: a triangle mesh per region, split as Z3D splits it, holes left out.
-const colliders = terrain.colliders(RAPIER, world);
-// Lighter: Rapier's heightfield where a region has no holes (squares split the other way).
-// terrain.colliders(RAPIER, world, { shape: "heightfield" });
+```ts
+import type { Game } from "../z3d";
+import { Physics } from "../z3d/physics";
+import { Terrain } from "../z3d/terrain";
+
+export async function ground(game: Game) {
+  const terrain = await Terrain.load(game, "terrain/hills");
+  terrain.colliders(); // static heightfields under `Terrain/Collision`
+  return Physics.create(game);
+}
 ```
 
-`terrain.toml`'s `[collision]` applies: `mode = "off"` makes none (`"dynamic"` makes every
-region's here too), `friction`, `restitution`, and `member_of` / `collides_with` as Rapier's
-collision groups (their low 16 bits). The default builds four 256 regions in about 120 ms
-(heightfields: 80 ms, and much less memory); either way it sits within 2 cm of the drawn
-ground, which blends between vertices where the triangles can't.
+The colliders are the ground Z3D's engine makes from the same files: the drawn surface, holes
+cut out, seams closed. `terrain.toml`'s `[collision]` applies: `mode = "full"` makes a piece
+per region, `"dynamic"` only pieces of `shape_size` vertices within `radius` vertices of the
+terrain's `target` (the camera without one), added and dropped as it moves, and `"off"` none;
+`friction`, `restitution`, `member_of` and `collides_with` go on every piece. After the
+terrain's data changes, `terrain.refresh()` makes them again. On a test terrain balls came to
+rest within 1 cm of the drawn ground. `z3d shot --colliders` shows the pieces.
 
 ## Scattered meshes
 

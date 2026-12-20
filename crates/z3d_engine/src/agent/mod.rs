@@ -24,6 +24,8 @@ mod light;
 mod nav;
 #[cfg(feature = "terrain")]
 mod terrain;
+#[cfg(feature = "cloth")]
+mod cloth;
 mod clock;
 mod describe;
 mod edit;
@@ -109,6 +111,7 @@ impl Plugin for AgentPlugin {
                 .with_method_main("z3d.field_types", edit::field_types)
                 .with_method_main("z3d.set_live", edit::set_live)
                 .with_method_main("z3d.reload", edit::reload)
+                .with_method_main("z3d.open_scene", edit::open_scene)
                 .with_method_main("z3d.shot", shot::shot)
                 .with_method_main("z3d.shot_status", shot::shot_status)
                 .with_method_main("z3d.clock", clock::clock)
@@ -149,7 +152,10 @@ impl Plugin for AgentPlugin {
                 .with_method_main("z3d.nav", nav_methods::nav)
                 .with_method_main("z3d.nav_set", nav_methods::nav_set)
                 .with_method_main("z3d.terrain", terrain_methods::terrain)
-                .with_method_main("z3d.terrain_set", terrain_methods::terrain_set),
+                .with_method_main("z3d.terrain_set", terrain_methods::terrain_set)
+                .with_method_main("z3d.cloth", cloth_methods::cloth)
+                .with_method_main("z3d.cloth_set", cloth_methods::cloth_set)
+                .with_method_main("z3d.cloth_check", cloth_methods::cloth_check),
             // Bevy's render world answers on the next port.
             RemoteHttpPlugin::default().with_port(port).with_render_port(port.wrapping_add(1)),
         ));
@@ -211,6 +217,40 @@ mod nav_methods {
     #[cfg(not(feature = "navigation"))]
     pub fn nav_set(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
         Err(BrpError::internal("the game has no navigation (add a [navigation] table to z3d.toml)"))
+    }
+}
+
+/// `z3d.cloth`, `z3d.cloth_set` and `z3d.cloth_check`: the game's cloth, or a plain answer
+/// that it has none.
+mod cloth_methods {
+    #[cfg(not(feature = "cloth"))]
+    use bevy::prelude::*;
+    #[cfg(not(feature = "cloth"))]
+    use bevy::remote::{BrpError, BrpResult};
+    #[cfg(not(feature = "cloth"))]
+    use serde_json::{Value, json};
+
+    #[cfg(feature = "cloth")]
+    pub use super::cloth::{cloth, cloth_check, cloth_set};
+
+    #[cfg(not(feature = "cloth"))]
+    const NONE: &str = "the game has no cloth (add a [cloth] table to z3d.toml; `z3d cloth new <name>` does)";
+
+    #[cfg(not(feature = "cloth"))]
+    pub fn cloth(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
+        Err(BrpError::internal(NONE))
+    }
+
+    #[cfg(not(feature = "cloth"))]
+    pub fn cloth_set(In(_): In<Option<Value>>, _: &mut World) -> BrpResult {
+        Err(BrpError::internal(NONE))
+    }
+
+    /// Cloth files in a game without cloth: each is a problem to say.
+    #[cfg(not(feature = "cloth"))]
+    pub fn cloth_check(In(params): In<Option<Value>>, _: &mut World) -> BrpResult {
+        let files = params.as_ref().and_then(|p| p["files"].as_array()).cloned().unwrap_or_default();
+        Ok(json!({ "files": files.iter().map(|f| json!({ "path": f["path"], "error": NONE, "files": [] })).collect::<Vec<_>>() }))
     }
 }
 

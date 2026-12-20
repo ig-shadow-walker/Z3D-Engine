@@ -59,7 +59,9 @@ Steps: `wait` (steps), `seconds`; `press` (an action, a key such as `"Space"`, o
 button such as `"gamepad:South"`) with `hold` and `value`, `release`, `stick` with `value`;
 `expect` (a query; `count` for exactly n), `expect_none`; `expect_sound` (a sound's name, with
 z3d-threejs-audio's `Sound`); `set = { address = "Cube", target = "Spin.speed", value = "2.0" }`;
-`click` (an element marked `data-z3d`); `shot` (saved next to the playtest file).
+`click` (an element marked `data-z3d`); `shot` (saved next to the playtest file). At the top,
+`scene = "systems/telekinesis"` plays that system's sandbox in place of the game
+(z3d-threejs-systems); `z3d open systems/telekinesis` does the same by hand.
 Press steps take no time: `hold = 40` holds for the next 40 steps, which a `wait` (or
 `seconds`) then runs. `z3d playtest playtests/loop.toml` runs it;
 `--twice` runs it in two fresh games and compares every entity at the end.

@@ -88,8 +88,9 @@ const RETARGET_PER_ANIMATION: u64 = 10;
 
 /// The 3D generation models z3d offers (H series v3.x and the P series; v2.5 isn't on the
 /// price list's H table, which covers v3.x).
-const MODELS: [&str; 4] = ["v3.1-20260211", "v3.0-20250812", "P1-20260311", "P2-20260801"];
-const DEFAULT_MODEL: &str = "v3.1-20260211";
+const MODELS: [&str; 5] = ["v3.5-20261108", "v3.1-20260211", "v3.0-20250812", "P1-20260311", "P2-20260801"];
+/// Tripo H3.5: the flagship, triangles only. (v3.5-20260815 is the texture model, a different thing.)
+const DEFAULT_MODEL: &str = "v3.5-20261108";
 const ORIENTATIONS: [&str; 4] = ["+x", "-x", "+y", "-y"];
 const VIEWS: [&str; 4] = ["front", "left", "back", "right"];
 const MAX_PROMPT: usize = 1024;
@@ -620,14 +621,16 @@ pub struct Spend {
 /// What a 3D generation makes, shared by the three generation commands.
 #[derive(clap::Args, Clone, Debug, Default)]
 pub struct ModelOptions {
-    /// The model: v3.1-20260211 (H3.1, the default: best quality), v3.0-20250812 (H3.0),
-    /// P1-20260311 (P1: low-poly, 50–20,000 faces) or P2-20260801 (P2: clean topology, native
-    /// quads; 48–50,000 triangles or 48–25,000 quads).
+    /// The model: v3.5-20261108 (H3.5, the default: best quality, triangles only, no
+    /// --quad or --smart-low-poly), v3.1-20260211 (H3.1, for H quads or smart low-poly),
+    /// v3.0-20250812 (H3.0), P1-20260311 (P1: low-poly, 50–20,000 faces) or P2-20260801 (P2:
+    /// clean topology, native quads; 48–50,000 triangles or 48–25,000 quads).
     #[arg(long, value_parser = MODELS)]
     pub model: Option<String>,
-    /// Most faces in the result (face_limit). H: up to 1,500,000 (v3.1) or 1,000,000 (v3.0),
-    /// 2,000,000 with --geometry-quality detailed, 150,000 with --quad, 500–20,000 with
-    /// --smart-low-poly (500–10,000 as quads). Adaptive when left out.
+    /// Most faces in the result (face_limit). H3.5: 20,000–2,000,000, or 20,000–5,000,000 with
+    /// --geometry-quality detailed. H3.1 / H3.0: up to 1,500,000 / 1,000,000, 2,000,000 with
+    /// --geometry-quality detailed, 150,000 with --quad, 500–20,000 with --smart-low-poly
+    /// (500–10,000 as quads). Adaptive when left out.
     #[arg(long, value_name = "N")]
     pub faces: Option<u64>,
     /// Geometry only, no texture or PBR maps (cheaper).
@@ -655,10 +658,10 @@ pub struct ModelOptions {
     /// Scale the model to real-world size in metres.
     #[arg(long)]
     pub auto_size: bool,
-    /// Quad mesh instead of triangles (H and P2; H quads come as FBX; extra credits).
+    /// Quad mesh instead of triangles (H3.1, H3.0 and P2; not H3.5; H quads come as FBX; extra credits).
     #[arg(long)]
     pub quad: bool,
-    /// H only: hand-made-looking low-poly topology for simple objects (extra credits).
+    /// H3.1 and H3.0 only: hand-made-looking low-poly topology for simple objects (extra credits).
     #[arg(long)]
     pub smart_low_poly: bool,
     /// H only: separate editable parts (with --no-texture; extra credits).
@@ -1259,7 +1262,9 @@ fn generation(kind: Gen, o: &ModelOptions, body: &mut Map<String, Value>) -> ZRe
     let model = o.model.clone().unwrap_or_else(|| DEFAULT_MODEL.to_string());
     let p_series = model.starts_with('P');
     let p2 = model.starts_with("P2");
+    let h35 = model.starts_with("v3.5");
     let label = match model.as_str() {
+        "v3.5-20261108" => "H3.5",
         "v3.1-20260211" => "H3.1",
         "v3.0-20250812" => "H3.0",
         "P1-20260311" => "P1",
@@ -1278,6 +1283,14 @@ fn generation(kind: Gen, o: &ModelOptions, body: &mut Map<String, Value>) -> ZRe
             problems.push("--quad on the P series is P2-20260801 only.".into());
         }
     }
+    if h35 {
+        if o.quad {
+            problems.push("H3.5 (v3.5-20261108) makes triangles only: for quads use --model P2-20260801 (native quads) or v3.1-20260211 (H3.1), or `z3d tripo retopo --quad` afterwards.".into());
+        }
+        if o.smart_low_poly {
+            problems.push("H3.5 (v3.5-20261108) has no --smart-low-poly: use --model P2-20260801, or v3.1-20260211, or `z3d tripo retopo` afterwards.".into());
+        }
+    }
     if o.parts {
         if textured {
             problems.push("--parts makes untextured parts: add --no-texture.".into());
@@ -1294,7 +1307,11 @@ fn generation(kind: Gen, o: &ModelOptions, body: &mut Map<String, Value>) -> ZRe
         }
     }
     if let Some(faces) = o.faces {
-        let (lo, hi, rule) = if model == "P1-20260311" {
+        let (lo, hi, rule) = if h35 && detailed_geometry {
+            (20_000, 5_000_000, "H3.5 with detailed geometry: 20,000–5,000,000")
+        } else if h35 {
+            (20_000, 2_000_000, "H3.5: 20,000–2,000,000")
+        } else if model == "P1-20260311" {
             (50, 20_000, "P1: 50–20,000")
         } else if p2 && o.quad {
             (48, 25_000, "P2 quads: 48–25,000")
@@ -1366,7 +1383,13 @@ fn generation(kind: Gen, o: &ModelOptions, body: &mut Map<String, Value>) -> ZRe
         (Gen::Image, _) => (H_IMAGE, "Image to 3D"),
         (Gen::Multiview, _) => (H_MULTIVIEW, "Multiview to 3D"),
     };
-    quote.line("base", format!("{task}, {label}, {}", if textured { "standard texture" } else { "no texture" }), if textured { table.1 } else { table.0 });
+    let base_label = format!("{task}, {label}, {}", if textured { "standard texture" } else { "no texture" });
+    let base = if textured { table.1 } else { table.0 };
+    if h35 {
+        quote.assumed("base", base_label, base, "Tripo's price list here covers H3.1 and H3.0; H3.5 is counted at the same H series price. The task's charge is what Tripo bills.");
+    } else {
+        quote.line("base", base_label, base);
+    }
     let p_texture_note = "Tripo's price list says P series texture add-ons match P1 but gives no P1 figures; this uses the H series add-on.";
     match o.texture_quality.as_deref() {
         Some("detailed") if p_series => quote.assumed("hd_texture", "HD texture (detailed)", ADD_HD_TEXTURE, p_texture_note),
@@ -1758,7 +1781,7 @@ fn retarget(a: &RetargetArgs) -> ZResult<Job> {
 /// Brings a finished task's GLB into `game`.
 fn import(api: &Api, game: &Game, a: &ImportArgs, out: Out) -> ZResult<Value> {
     let id = check_task_id(&a.id)?;
-    let placing = bring::ImportArgs { source: id.clone(), name: a.name.clone(), size: a.size, height: a.height, facing: a.facing.clone(), force: a.force };
+    let placing = bring::ImportArgs { source: id.clone(), name: a.name.clone(), size: a.size, height: a.height, facing: a.facing.clone(), force: a.force, outfit: None };
     let task = get_task(api, &id)?;
     if ended_badly(&task) {
         return Err(failed(&task));
@@ -1952,7 +1975,7 @@ mod tests {
         assert_eq!(dry_body("text-to-model -p x --no-texture").1, 10);
         let (body, credits) = dry_body("text-to-model -p x --no-texture --parts");
         assert_eq!((body["texture"].clone(), body["pbr"].clone(), body["generate_parts"].clone(), credits), (json!(false), json!(false), json!(true), 30));
-        assert_eq!(dry_body("text-to-model -p x --quad --smart-low-poly --faces 4000 --texture-quality extreme").1, 20 + 5 + 10 + 20);
+        assert_eq!(dry_body("text-to-model -p x --model v3.1-20260211 --quad --smart-low-poly --faces 4000 --texture-quality extreme").1, 20 + 5 + 10 + 20);
         assert_eq!(dry_body("image-to-model -i https://e.x/a.png").1, 30);
         // P series: its own table; P2 quads and P texture add-ons are marked as assumed.
         let (body, credits) = dry_body("text-to-model -p x --model P1-20260311 --faces 3000");
@@ -1962,7 +1985,7 @@ mod tests {
         assert_eq!((reply.value["credits"].as_u64(), reply.value["exact"].as_bool()), (Some(115), Some(false)));
         assert!(reply.value["lines"][1]["assumed"] == true && !reply.value["notes"].as_array().unwrap().is_empty());
         // Refused before anything is priced or sent.
-        for bad in ["text-to-model -p x --model P1-20260311 --quad", "text-to-model -p x --model P2-20260801 --smart-low-poly", "text-to-model -p x --parts", "text-to-model -p x --model P1-20260311 --faces 30000", "text-to-model -p x --faces 1600000", "text-to-model -p x --no-texture --texture-quality detailed"] {
+        for bad in ["text-to-model -p x --model P1-20260311 --quad", "text-to-model -p x --model P2-20260801 --smart-low-poly", "text-to-model -p x --parts", "text-to-model -p x --model P1-20260311 --faces 30000", "text-to-model -p x --model v3.1-20260211 --faces 1600000", "text-to-model -p x --no-texture --texture-quality detailed"] {
             let e = offline(&format!("{bad} --dry-run")).err().unwrap_or_else(|| panic!("{bad} was accepted"));
             assert_eq!(e.exit_code(), exit::USAGE, "{bad}: {}", e.message);
         }
@@ -2035,8 +2058,22 @@ mod tests {
         let text = String::from_utf8_lossy(&upload.body).to_string();
         assert!(text.contains("name=\"file\"; filename=\"chest.png\"") && text.contains("Content-Type: image/png") && text.contains("fake picture"), "{text}");
         let sent = server.last("POST", "/v3/generation/image-to-model").unwrap().json();
-        assert_eq!(sent, json!({ "input": "file_abc123", "model": "v3.1-20260211", "enable_image_autofix": true, "texture_alignment": "geometry" }));
+        assert_eq!(sent, json!({ "input": "file_abc123", "model": "v3.5-20261108", "enable_image_autofix": true, "texture_alignment": "geometry" }));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn h35_is_the_default_and_makes_triangles_only() {
+        let (body, _) = dry_body("text-to-model -p chest --faces 40000 --delight");
+        assert_eq!((body["model"].clone(), body["face_limit"].clone(), body["delight"].clone()), (json!("v3.5-20261108"), json!(40000), json!(true)));
+        // Detailed geometry reaches 5,000,000; H3.5 starts at 20,000.
+        dry_body("text-to-model -p chest --faces 4000000 --geometry-quality detailed");
+        for refused in ["--quad", "--smart-low-poly", "--faces 8000", "--faces 3000000"] {
+            let code = offline(&format!("text-to-model -p chest {refused} --dry-run")).err().map(|e| e.code);
+            assert_eq!(code.as_deref(), Some("INVALID_INPUT"), "{refused}");
+        }
+        // H3.1 still takes quads and smart low-poly.
+        dry_body("text-to-model -p chest --model v3.1-20260211 --smart-low-poly --faces 3000");
     }
 
     #[test]

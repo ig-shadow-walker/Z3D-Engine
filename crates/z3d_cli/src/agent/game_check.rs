@@ -177,8 +177,8 @@ pub fn check(json: bool) -> Result<u8> {
         }
     }
 
-    // 6. Animation and effect files read, and the files they name exist.
-    for (extension, method, what) in [(".anim.toml", "z3d.anim_check", "animation"), (".fx.toml", "z3d.fx_check", "effect")] {
+    // 6. Animation, effect and cloth files read, and the files they name exist.
+    for (extension, method, what) in [(".anim.toml", "z3d.anim_check", "animation"), (".fx.toml", "z3d.fx_check", "effect"), (".cloth.toml", "z3d.cloth_check", "cloth")] {
     let mut animations = Vec::new();
     scene_files(&project.dir.join("assets"), "", extension, &mut animations);
     if game_ok && !animations.is_empty() {

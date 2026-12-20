@@ -1015,7 +1015,7 @@ const FILE_FIELDS: [(&str, &str); 4] = [("Sound", "file"), ("Particles", "file")
 /// over Bevy's), else z3d's (`RigidBody` is z3d's physics component, though the physics engine
 /// has one too). The others are then written with their full path.
 pub(crate) fn z3d_type_named<'a>(registry: &'a TypeRegistry, name: &str) -> Option<&'a TypeRegistration> {
-    const LIBRARIES: [&str; 12] = ["bevy", "z3d_", "avian", "rapier", "parry", "std", "core", "alloc", "glam", "kira", "smallvec", "uuid"];
+    const LIBRARIES: [&str; 11] = ["bevy", "z3d_", "rapier", "parry", "std", "core", "alloc", "glam", "kira", "smallvec", "uuid"];
     let named: Vec<&'a TypeRegistration> = registry.iter().filter(|r| r.type_info().type_path_table().short_path() == name).collect();
     let only = |found: Vec<&'a TypeRegistration>| (found.len() == 1).then(|| found[0]);
     let games: Vec<_> = named.iter().copied().filter(|r| !LIBRARIES.iter().any(|l| r.type_info().type_path().starts_with(l))).collect();

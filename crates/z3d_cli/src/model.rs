@@ -128,8 +128,22 @@ pub fn describe(bytes: &[u8]) -> Result<Value> {
 }
 
 /// `z3d model <file>`.
-pub fn command(path: &Path, json: bool) -> Result<u8> {
-    let bytes = fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+pub fn command(path: &Path, glb: Option<&Path>, json: bool) -> Result<u8> {
+    let mut bytes = fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+    // An FBX is read as the GLB it becomes on import (`crate::fbx`).
+    if crate::fbx::is_fbx(&bytes) {
+        let converted = crate::fbx::to_glb(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        for note in &converted.notes {
+            eprintln!("{note}");
+        }
+        bytes = converted.glb;
+        if let Some(out) = glb {
+            fs::write(out, &bytes).map_err(|e| format!("Couldn't write {}: {e}", out.display()))?;
+            eprintln!("Wrote {} ({} KB).", out.display(), bytes.len() / 1024);
+        }
+    } else if glb.is_some() {
+        return Err(format!("{} isn't an FBX: --glb is for turning an FBX into a GLB", path.display()).into());
+    }
     let info = describe(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     if json {
         println!("{info}");

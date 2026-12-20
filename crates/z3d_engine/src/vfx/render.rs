@@ -74,6 +74,8 @@ impl Material for PoolMaterial {
 #[derive(Component)]
 pub struct PoolDrawing {
     style: Style,
+    /// Its mesh holds no particles (so it needn't be written again until some appear).
+    empty: bool,
 }
 
 #[derive(Resource, Default)]
@@ -81,15 +83,17 @@ pub struct PoolScratch {
     drawn: Vec<Drawn>,
 }
 
+/// The mesh while there are no particles: one triangle of no size (the renderer warns about a
+/// mesh with no vertices each time it's given one).
 fn empty_mesh() -> Mesh {
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD);
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(ATTRIBUTE_TAIL, Vec::<[f32; 3]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, Vec::<[f32; 2]>::new());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, Vec::<[f32; 4]>::new());
-    mesh.insert_attribute(ATTRIBUTE_DATA, Vec::<[f32; 4]>::new());
-    mesh.insert_attribute(ATTRIBUTE_DATA2, Vec::<[f32; 4]>::new());
-    mesh.insert_indices(Indices::U32(Vec::new()));
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
+    mesh.insert_attribute(ATTRIBUTE_TAIL, vec![[0.0f32; 3]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, vec![[0.0f32; 4]; 3]);
+    mesh.insert_attribute(ATTRIBUTE_DATA, vec![[0.0f32; 4]; 3]);
+    mesh.insert_attribute(ATTRIBUTE_DATA2, vec![[0.0f32; 4]; 3]);
+    mesh.insert_indices(Indices::U32(vec![0, 1, 2]));
     mesh
 }
 
@@ -104,7 +108,7 @@ pub fn spawn_drawing(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, m
             NoFrustumCulling,
             NotShadowCaster,
             NotShadowReceiver,
-            PoolDrawing { style },
+            PoolDrawing { style, empty: true },
         ));
     }
 }
@@ -114,7 +118,7 @@ pub fn spawn_drawing(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>, m
 pub fn update_drawing(
     pool: Res<ParticlePool>,
     mut scratch: ResMut<PoolScratch>,
-    drawings: Query<(&Mesh3d, &MeshMaterial3d<PoolMaterial>, &PoolDrawing)>,
+    mut drawings: Query<(&Mesh3d, &MeshMaterial3d<PoolMaterial>, &mut PoolDrawing)>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<PoolMaterial>>,
     suns: Query<(&DirectionalLight, &GlobalTransform)>,
@@ -136,7 +140,7 @@ pub fn update_drawing(
     pool.drawn(&mut scratch.drawn);
     let (sun_dir, sun_color) = sun(&suns);
     let ambient = self::ambient(ambient.as_deref());
-    for (mesh, material, drawing) in &drawings {
+    for (mesh, material, mut drawing) in &mut drawings {
         if let Some(mut m) = materials.get_mut(&material.0) {
             m.look.sun_dir = sun_dir;
             m.look.sun_color = sun_color;
@@ -154,6 +158,17 @@ pub fn update_drawing(
         };
         let parts: Vec<&Drawn> = scratch.drawn.iter().filter(wanted).collect();
         let n = parts.len();
+        // Nothing to draw: the empty mesh, written once.
+        if n == 0 {
+            if !drawing.empty {
+                drawing.empty = true;
+                if let Some(mut m) = meshes.get_mut(&mesh.0) {
+                    *m = empty_mesh();
+                }
+            }
+            continue;
+        }
+        drawing.empty = false;
         let mut position = Vec::with_capacity(n * 4);
         let mut tail = Vec::with_capacity(n * 4);
         let mut uv = Vec::with_capacity(n * 4);

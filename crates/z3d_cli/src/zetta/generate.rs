@@ -1,5 +1,6 @@
 //! `z3d zetta generate`: a 3D model from a text prompt, one picture, or several views, on Zetta 3D's
-//! engines (N2.5, and the Smart engines Np1 and Np1.5) — the zetta CLI's `generate`, ported.
+//! engines (N3, the default on paid plans; N2.5; N2, the one free accounts use; and the Smart
+//! engines Np1 and Np1.5) — the zetta CLI's `generate`, ported.
 //!
 //! The request is built and checked locally first (the rules of the zetta SDK's generate builder,
 //! which match what the server enforces), so a refused combination costs nothing. Then the price
@@ -23,12 +24,15 @@ use super::{Out, ZResult, ZettaError, exit, jobs, uploads};
 pub const ORIGIN: &str = "z3d";
 const PLACEHOLDER: &str = "https://placeholder.invalid/picture.png";
 const MAX_PROMPT_LENGTH: usize = 1024;
+const MAX_NEGATIVE_PROMPT_LENGTH: usize = 255;
 const MAX_TITLE_LENGTH: usize = 255;
 const MAX_TAGS: usize = 20;
 const MAX_TAG_LENGTH: usize = 64;
 const MAX_URL_LENGTH: usize = 2048;
 pub const ULTRA_FACE_COUNT: u64 = 1_000_000;
 pub const PLAN_REQUIRED_MESSAGE: &str = "Choose a plan to start generating.";
+/// What a free account can still do, and where plans are (the zetta CLI's PLAN_REQUIRED hint).
+pub const PLAN_REQUIRED_HINT: &str = "Free accounts make plain models with Zetta N2 (`z3d zetta generate --engine n2`) from their free credits, and 10 free pictures (`z3d zetta image generate`); everything else needs a plan. See `z3d zetta billing plans`, or redeem a trial code with `z3d zetta account redeem <code>`.";
 
 // ------------------------------------------------------------------------------------- flags
 
@@ -48,10 +52,14 @@ pub struct WaitArgs {
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct GenerateArgs {
-    /// Describe the object (text to 3D, up to 1,024 characters). A picture is made from it first.
-    /// Not with --image or --view.
+    /// Describe the object (text to 3D, up to 1,024 characters). n3 and n2 build from the words;
+    /// the other engines make a picture from it first. Not with --image or --view.
     #[arg(short = 'p', long)]
     pub prompt: Option<String>,
+    /// What the model should leave out, up to 255 characters. n3 only, with --prompt alone (not
+    /// with --image or --view).
+    #[arg(long, value_name = "TEXT")]
+    pub negative_prompt: Option<String>,
     /// One picture of the object: a file (PNG/JPEG/WebP, 128–5000 px, at most 8 MB), an https URL,
     /// or image:<id> from the image library.
     #[arg(short = 'i', long)]
@@ -59,12 +67,15 @@ pub struct GenerateArgs {
     /// Several views as slot=picture (repeat): front (required) plus at least one of back, left, right.
     #[arg(long, value_name = "SLOT=PICTURE")]
     pub view: Vec<String>,
-    /// The engine: n2.5 (default; quality levels, parts, quads), np1 or np1.5 (clean topology to a
-    /// polygon budget, 8K textures).
-    #[arg(long, value_parser = ["n2.5", "n25", "np1", "np1.5", "np15"])]
+    /// The engine: n3 (the default on paid plans, recommended: sharper detail, 8K textures, high
+    /// and ultra, parts; no low-poly or quads), n2.5 (the previous engine; adds low-poly and quads),
+    /// n2 (the free accounts' engine and their default: plain models at high or ultra), np1 or
+    /// np1.5 (clean topology to a polygon budget, 8K textures).
+    #[arg(long, value_parser = ["n3", "n2.5", "n25", "n2", "np1", "np1.5", "np15"])]
     pub engine: Option<String>,
-    /// N2.5 only: lowpoly (1,000–20,000 polygons), high (default, up to 1,000,000) or ultra (up to
-    /// 2,000,000, a paid extra).
+    /// n3: high (default, 20,000–2,000,000 polygons) or ultra (up to 5,000,000, a paid extra).
+    /// n2: high (1,000–1,500,000) or ultra (up to 2,000,000). n2.5: lowpoly (1,000–20,000), high
+    /// (up to 1,000,000) or ultra (up to 2,000,000). Not on np1 or np1.5.
     #[arg(long, value_parser = ["lowpoly", "high", "ultra"])]
     pub quality: Option<String>,
     /// Geometry only, no texture (cheaper).
@@ -76,20 +87,23 @@ pub struct GenerateArgs {
     /// No PBR materials.
     #[arg(long)]
     pub no_pbr: bool,
-    /// Texture detail: standard (default), detailed (HD), or extreme (8K, np1 and np1.5 only; 8k is the same).
+    /// Texture detail: standard (default), detailed (HD; not n2), or extreme (8K: n3, np1 and
+    /// np1.5; 8k is the same).
     #[arg(long, value_parser = ["standard", "detailed", "extreme", "8k"])]
     pub texture_quality: Option<String>,
-    /// Polygon budget, within the engine's range for the quality. Defaults to the most allowed;
-    /// another count is a paid extra (`z3d zetta catalog engines`).
+    /// Polygon budget, within the engine's range for the quality. Defaults to the quality level's
+    /// own count (the most allowed; on n3 and n2 1,000,000 on high and 2,000,000 on ultra); another
+    /// count is a paid extra (`z3d zetta catalog engines`).
     #[arg(long, value_name = "N")]
     pub faces: Option<u64>,
-    /// Quad topology instead of triangles (N2.5 and np1.5).
+    /// Quad topology instead of triangles (n2.5 and np1.5; not n3 or n2).
     #[arg(long)]
     pub quads: bool,
-    /// Split into separate editable parts (N2.5, geometry only, not low-poly).
+    /// Split into separate editable parts (n3 and n2.5, geometry only, not low-poly).
     #[arg(long)]
     pub parts: bool,
-    /// Fit the texture to the picture (image) or to the mesh (geometry, the default).
+    /// Fit the texture to the picture (image) or to the mesh (geometry, the default). Not on n2,
+    /// like the options below up to --texture-seed.
     #[arg(long, value_parser = ["image", "geometry"])]
     pub texture_alignment: Option<String>,
     /// Scale the model to real-world size.
@@ -107,9 +121,12 @@ pub struct GenerateArgs {
     /// Skip UV unwrapping (faster, smaller).
     #[arg(long)]
     pub no_uv: bool,
-    /// Faster standard-quality texturing.
+    /// Faster texturing, on a textured model at standard texture quality.
     #[arg(long)]
     pub fast_texture: bool,
+    /// Upscale a small input picture before building from it. n3 only, with --image or --view.
+    #[arg(long)]
+    pub upscale: bool,
     /// Model seed, for reproducible results.
     #[arg(long)]
     pub seed: Option<i64>,
@@ -158,10 +175,11 @@ pub fn problem(code: &str, message: impl Into<String>, field: Option<&str>) -> P
 /// BUILD_PROBLEMS.
 pub fn fail_on_problems(problems: &[Problem], what: &str) -> ZettaError {
     let list: Vec<Value> = problems.iter().map(|p| json!({ "code": p.code, "field": p.field, "message": p.message })).collect();
-    if problems.iter().any(|p| p.code == "PLAN_REQUIRED") {
-        let mut e = ZettaError::new("PLAN_REQUIRED", PLAN_REQUIRED_MESSAGE).details(json!({ "problems": list }));
+    if let Some(required) = problems.iter().find(|p| p.code == "PLAN_REQUIRED") {
+        let message = if required.message.is_empty() { PLAN_REQUIRED_MESSAGE } else { required.message.as_str() };
+        let mut e = ZettaError::new("PLAN_REQUIRED", message).details(json!({ "problems": list }));
         e.status = 403;
-        return e.hint("Every generation needs a paid Zetta 3D plan: `z3d zetta billing plans` lists them (a trial code: `z3d zetta account redeem <code>`).");
+        return e.hint(PLAN_REQUIRED_HINT);
     }
     let plan_gate = problems.iter().any(|p| p.code.ends_with("_NOT_AVAILABLE") || p.code == "PLAN_CAPABILITY_REQUIRED");
     let message = format!("{what}: {}", problems.iter().map(|p| p.message.as_str()).collect::<Vec<_>>().join(" "));
@@ -269,6 +287,22 @@ pub fn face_limits(model: &str, base: &str, modifiers: &[String], quad: bool) ->
                 (500, 20_000)
             }
         }
+        // Zetta N3: to 2,000,000 triangles, or 5,000,000 with Ultra; 20,000 is the engine's floor.
+        "n3" => {
+            if modifiers.iter().any(|m| m == "detailed_geometry") {
+                (20_000, 5_000_000)
+            } else {
+                (20_000, 2_000_000)
+            }
+        }
+        // Zetta N2: to 1,500,000, or 2,000,000 with Ultra. Triangles only.
+        "n2" => {
+            if modifiers.iter().any(|m| m == "detailed_geometry") {
+                (1_000, 2_000_000)
+            } else {
+                (1_000, 1_500_000)
+            }
+        }
         "n25" => {
             if base == "lowpoly" {
                 if quad { (500, 10_000) } else { (1_000, 20_000) }
@@ -286,22 +320,44 @@ pub fn face_limits(model: &str, base: &str, modifiers: &[String], quad: bool) ->
 
 // ------------------------------------------------------------------------------- the builder
 
+/// The generation engines, newest and recommended first.
+pub const GENERATE_ENGINES: [&str; 5] = ["n3", "n25", "n2", "np1", "np15"];
+/// The engine a paid plan's generation runs on when none is named.
+pub const DEFAULT_ENGINE: &str = "n3";
+/// The one engine a free account generates on (from its free credits), and its default.
+pub const FREE_ENGINE: &str = "n2";
+
 /// What each engine can be asked for (the SDK's capability table).
 struct Caps {
     label: &'static str,
     quality_rungs: bool,
     low_poly: bool,
     detail_level: bool,
+    hd_texture: bool,
     extreme_texture: bool,
     parts: bool,
     quad_any_base: bool,
+    /// A prompt goes to the engine itself: no picture is drawn first.
+    bare_prompt: bool,
+    /// Enlarges a small input picture before building.
+    upscale: bool,
+    /// Takes a negative prompt, with a prompt alone.
+    negative_prompt: bool,
+    /// The free tuning options (auto size, alignment, delight, autofix, compression, UVs, fast
+    /// texture, seeds); the server refuses each by name on an engine without them.
+    tuning: bool,
+    /// The counts High and Ultra open on, where below the rung's ceiling.
+    default_faces: Option<(u64, u64)>,
 }
 
 fn caps(engine: &str) -> Caps {
+    let base = Caps { label: "Zetta N2.5", quality_rungs: true, low_poly: true, detail_level: true, hd_texture: true, extreme_texture: false, parts: true, quad_any_base: true, bare_prompt: false, upscale: false, negative_prompt: false, tuning: true, default_faces: None };
     match engine {
-        "np1" => Caps { label: "Zetta Np1", quality_rungs: false, low_poly: false, detail_level: false, extreme_texture: true, parts: false, quad_any_base: false },
-        "np15" => Caps { label: "Zetta Np1.5", quality_rungs: false, low_poly: false, detail_level: false, extreme_texture: true, parts: false, quad_any_base: true },
-        _ => Caps { label: "Zetta N2.5", quality_rungs: true, low_poly: true, detail_level: true, extreme_texture: false, parts: true, quad_any_base: true },
+        "n3" => Caps { label: "Zetta N3", low_poly: false, extreme_texture: true, quad_any_base: false, bare_prompt: true, upscale: true, negative_prompt: true, default_faces: Some((1_000_000, 2_000_000)), ..base },
+        "n2" => Caps { label: "Zetta N2", low_poly: false, hd_texture: false, parts: false, quad_any_base: false, bare_prompt: true, tuning: false, default_faces: Some((1_000_000, 2_000_000)), ..base },
+        "np1" => Caps { label: "Zetta Np1", quality_rungs: false, low_poly: false, detail_level: false, extreme_texture: true, parts: false, quad_any_base: false, ..base },
+        "np15" => Caps { label: "Zetta Np1.5", quality_rungs: false, low_poly: false, detail_level: false, extreme_texture: true, parts: false, ..base },
+        _ => base,
     }
 }
 
@@ -309,15 +365,34 @@ pub fn engine_label(engine: &str) -> &'static str {
     caps(engine).label
 }
 
-/// The engine id from its public spelling (n2.5, np1.5) or id (n25, np15).
-pub fn engine_id(value: Option<&str>) -> ZResult<String> {
-    let Some(v) = value else { return Ok("n25".into()) };
+const ENGINE_LIST: &str = "n3 (the default), n2.5 and n2 (Generate 3D; n2 is the free accounts' engine), np1 and np1.5 (Generate Smart 3D)";
+
+/// The engine named by its public spelling (n2.5, np1.5) or id (n25, np15); `None` when none is.
+pub fn engine_id(value: Option<&str>) -> ZResult<Option<String>> {
+    let Some(v) = value else { return Ok(None) };
     let id = v.to_ascii_lowercase().replace("zetta ", "").replace('.', "");
     match id.as_str() {
-        "n25" | "np1" | "np15" => Ok(id),
-        "n1" | "n2" => Err(ZettaError::usage(format!("Zetta {} has been retired. Use Zetta N2.5 or Np1. Engines: n2.5 (Generate 3D), np1 and np1.5 (Generate Smart 3D).", id.to_uppercase()))),
-        _ => Err(ZettaError::usage(format!("Unknown engine \"{v}\". Engines: n2.5 (Generate 3D), np1 and np1.5 (Generate Smart 3D) (see `z3d zetta catalog engines`)."))),
+        "n3" | "n25" | "n2" | "np1" | "np15" => Ok(Some(id)),
+        "n1" => Err(ZettaError::usage(format!("Zetta N1 has been retired. Use Zetta N3, N2.5 or Np1. Engines: {ENGINE_LIST}."))),
+        _ => Err(ZettaError::usage(format!("Unknown engine \"{v}\". Engines: {ENGINE_LIST} (see `z3d zetta catalog engines`)."))),
     }
+}
+
+/// Whether the plan behind these entitlements is paid (`allowsPrivateGenerations` is false exactly
+/// on a free account). Unknown counts as paid: the server decides.
+pub fn has_paid_plan(ent: Option<&Value>) -> bool {
+    ent.is_none_or(|e| e["allowsPrivateGenerations"].as_bool() != Some(false))
+}
+
+/// The engine a generation runs on when none is named: N3 on a paid plan, N2 on a free one.
+pub fn default_engine_for(ent: Option<&Value>) -> &'static str {
+    if has_paid_plan(ent) { DEFAULT_ENGINE } else { FREE_ENGINE }
+}
+
+/// Whether a text prompt is made into a picture before it reaches the engine: on every engine but
+/// N3 and N2, which build from the words themselves.
+pub fn needs_image_for_prompt(engine: &str) -> bool {
+    !(GENERATE_ENGINES.contains(&engine) && caps(engine).bare_prompt)
 }
 
 /// Options for one generation, in the SDK builder's terms.
@@ -325,6 +400,10 @@ pub fn engine_id(value: Option<&str>) -> ZResult<String> {
 pub struct GenInput {
     pub engine: String,
     pub prompt: Option<String>,
+    /// What to leave out (N3, with a prompt alone).
+    pub negative_prompt: Option<String>,
+    /// Enlarge a small input picture first (N3, with a picture or views).
+    pub upscale: bool,
     pub image_url: Option<String>,
     pub image_from_prompt: bool,
     /// slot → URL.
@@ -373,8 +452,13 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
     let mut problems = Vec::new();
     let mut warnings = Vec::new();
     let engine = input.engine.as_str();
-    if !matches!(engine, "n25" | "np1" | "np15") {
-        return Err(vec![problem("INVALID_OPTION", "engine must be one of: n25, np1, np15.", Some("engine"))]);
+    if !GENERATE_ENGINES.contains(&engine) {
+        let message = match engine {
+            "n1" => "Zetta N1 has been retired. Use Zetta N3, N2.5 or Np1.".to_string(),
+            "r1" => "Zetta R1 only rebuilds topology. Use it with refine retopo, and generate with n3, n25, n2, np1 or np15.".to_string(),
+            _ => format!("engine must be one of: {}.", GENERATE_ENGINES.join(", ")),
+        };
+        return Err(vec![problem(if engine == "n1" { "ENGINE_RETIRED" } else { "INVALID_OPTION" }, message, Some("engine"))]);
     }
     let caps = caps(engine);
     let label = caps.label;
@@ -395,6 +479,8 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
         } else if !caps.quality_rungs && q != "high" {
             let (min, max) = face_limits(engine, "textured", &[], false);
             problems.push(problem("QUALITY_NOT_SUPPORTED", format!("{label} has no quality levels. Set faceCount ({}–{}) instead.", format_count(min), format_count(max)), Some("quality")));
+        } else if q == "lowpoly" && !caps.low_poly {
+            problems.push(problem("LOWPOLY_NOT_SUPPORTED", format!("{label} does not build low-poly meshes. Use the Smart engines Zetta Np1 or Np1.5 (clean topology to a polygon budget), or Zetta N2.5's low-poly level (paid plans)."), Some("quality")));
         } else {
             quality = q.clone();
         }
@@ -434,7 +520,7 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
     // Parts.
     if parts {
         if !caps.parts {
-            problems.push(problem("PARTS_NOT_SUPPORTED", format!("{label} cannot generate a mesh in parts. Use Zetta N2.5, or split the finished mesh with refine segment."), Some("parts")));
+            problems.push(problem("PARTS_NOT_SUPPORTED", format!("{label} cannot generate a mesh in parts. Use Zetta N3 or N2.5, or split the finished mesh with refine segment."), Some("parts")));
         } else {
             if quality == "lowpoly" {
                 problems.push(problem("PARTS_NOT_AT_LOWPOLY", "A mesh in parts cannot be low-poly. Choose quality high or ultra, or turn off parts.", Some("parts")));
@@ -450,7 +536,7 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
 
     // Topology.
     if quad && !caps.quad_any_base {
-        problems.push(problem("QUADS_NOT_SUPPORTED", format!("{label} builds triangles only. Use Zetta Np1.5 or N2.5 for quads."), Some("polygonType")));
+        problems.push(problem("QUADS_NOT_SUPPORTED", format!("{label} builds triangles only. Use the Smart engine Zetta Np1.5, or Zetta N2.5, for quads."), Some("polygonType")));
     }
 
     // Texture options.
@@ -461,8 +547,10 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
     if texture_quality != "standard" {
         if output == "geometry" {
             problems.push(problem("TEXTURE_QUALITY_NEEDS_TEXTURE", "A texture quality needs a textured output. Choose output textured, or textureQuality standard.", Some("textureQuality")));
+        } else if texture_quality == "detailed" && !caps.hd_texture {
+            problems.push(problem("TEXTURE_QUALITY_NOT_SUPPORTED", format!("{label} has no detailed texture option."), Some("textureQuality")));
         } else if texture_quality == "extreme" && !caps.extreme_texture {
-            problems.push(problem("TEXTURE_QUALITY_NOT_SUPPORTED", format!("{label} has no extreme (8K) texture option. Use Zetta Np1 or Np1.5, or textureQuality detailed."), Some("textureQuality")));
+            problems.push(problem("TEXTURE_QUALITY_NOT_SUPPORTED", format!("{label} has no extreme (8K) texture option. Use Zetta N3, Np1 or Np1.5{}.", if caps.hd_texture { ", or textureQuality detailed" } else { "" }), Some("textureQuality")));
         }
     }
 
@@ -484,7 +572,7 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
     if output == "textured" {
         if texture_quality == "extreme" && caps.extreme_texture {
             modifiers.push("extreme_texture".into());
-        } else if texture_quality == "detailed" {
+        } else if texture_quality == "detailed" && caps.hd_texture {
             modifiers.push("detailed_texture".into());
         }
     }
@@ -497,10 +585,17 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
             problems.push(problem("CUSTOM_FACE_COUNT_NOT_AVAILABLE", "Your plan cannot choose a polygon count. Remove faceCount.", Some("faceCount")));
         }
     } else {
-        // The rung's own default: the most it allows, read on the rung's textured base.
+        // The rung's own default: its preset where the engine has one (N3, N2), else the most it
+        // allows, read on the rung's textured base.
         let rung_base = if quality == "lowpoly" && caps.low_poly { "lowpoly" } else { "textured" };
         let rung_mods: Vec<String> = if quality == "ultra" && caps.detail_level { vec!["detailed_geometry".into()] } else { vec![] };
-        let fallback = face_limits(engine, rung_base, &rung_mods, quad).1;
+        let (rung_min, rung_max) = face_limits(engine, rung_base, &rung_mods, quad);
+        let preset = caps.default_faces.and_then(|(high, ultra)| match quality.as_str() {
+            "high" => Some(high),
+            "ultra" => Some(ultra),
+            _ => None,
+        });
+        let fallback = preset.filter(|p| (rung_min..=rung_max).contains(p)).unwrap_or(rung_max);
         let count = input.face_count.unwrap_or(fallback);
         let (min, max) = face_limits(engine, base, &modifiers, quad);
         if count < min || count > max {
@@ -557,7 +652,7 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
         if !has_image && !has_prompt {
             problems.push(problem("NO_INPUT", "Give a prompt, an imageUrl or views to generate from.", Some("imageUrl")));
         }
-        if has_prompt && !has_image {
+        if has_prompt && !has_image && !caps.bare_prompt {
             warnings.push(format!("{label} builds from a picture, so the server draws one from the prompt first, unseen. To see or choose it, make the picture yourself and send it as imageUrl with imageFromPrompt."));
         }
         if input.image_from_prompt && !from_prompt {
@@ -572,6 +667,29 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
             request.insert("imageUrl".into(), json!(url));
         } else if has_prompt {
             request.insert("prompt".into(), json!(prompt));
+        }
+    }
+
+    // N3's extras.
+    let negative = input.negative_prompt.as_deref().map(str::trim).unwrap_or("");
+    if !negative.is_empty() {
+        if !caps.negative_prompt {
+            problems.push(problem("NEGATIVE_PROMPT_NOT_SUPPORTED", format!("{label} does not take a negative prompt. That is a Zetta N3 option."), Some("negativePrompt")));
+        } else if multi_view || !image_url.is_empty() || prompt.is_empty() {
+            problems.push(problem("NEGATIVE_PROMPT_NEEDS_PROMPT", "A negative prompt only works with a prompt alone, not with a picture or views.", Some("negativePrompt")));
+        } else if negative.chars().count() > MAX_NEGATIVE_PROMPT_LENGTH {
+            problems.push(problem("NEGATIVE_PROMPT_TOO_LONG", format!("The negative prompt must be {MAX_NEGATIVE_PROMPT_LENGTH} characters or fewer."), Some("negativePrompt")));
+        } else {
+            request.insert("negativePrompt".into(), json!(negative));
+        }
+    }
+    if input.upscale {
+        if !caps.upscale {
+            problems.push(problem("UPSCALE_NOT_SUPPORTED", format!("{label} does not upscale the input picture. That is a Zetta N3 option."), Some("upscale")));
+        } else if !multi_view && image_url.is_empty() {
+            problems.push(problem("UPSCALE_NEEDS_PICTURE", "upscale enlarges the input picture, so it needs an image or views, not a prompt alone.", Some("upscale")));
+        } else {
+            request.insert("upscale".into(), json!(true));
         }
     }
 
@@ -590,40 +708,66 @@ pub fn build_generate(input: &GenInput) -> Result<Built, Vec<Problem>> {
     if let Some(a) = &metadata.availability {
         request.insert("availability".into(), json!(a));
     }
-    if input.auto_size {
-        request.insert("autoSize".into(), json!(true));
-    }
-    match input.texture_alignment.as_deref() {
-        Some("original_image") => {}
-        Some("geometry") | None => {
-            // The Studio's default (fit to mesh) differs from the engine's, so it is sent.
-            request.insert("textureAlignment".into(), json!("geometry"));
+    // The free tuning options: sent only when they change something, on the engines that take them.
+    if !caps.tuning {
+        // Zetta N2 has none: the server refuses each by name, so a choice is refused here first.
+        let asked: Vec<&str> = [
+            ("autoSize", input.auto_size),
+            ("textureAlignment", input.texture_alignment.as_deref().is_some_and(|t| t != "original_image")),
+            ("autofixImage", input.autofix_image),
+            ("compressGeometry", input.compress_geometry),
+            ("delight", input.delight),
+            ("exportUv", input.export_uv == Some(false)),
+            ("textureFast", input.texture_fast),
+            ("modelSeed", input.model_seed.is_some()),
+            ("textureSeed", input.texture_seed.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, on)| on.then_some(name))
+        .collect();
+        if let Some(first) = asked.first() {
+            problems.push(problem("TUNING_NOT_SUPPORTED", format!("{label} does not take {}. Leave {} out, or use Zetta N3, N2.5, Np1 or Np1.5.", asked.join(", "), if asked.len() > 1 { "them" } else { "it" }), Some(first)));
         }
-        Some(_) => problems.push(problem("INVALID_OPTION", "textureAlignment must be one of: original_image, geometry.", Some("textureAlignment"))),
-    }
-    if input.autofix_image {
-        request.insert("autofixImage".into(), json!(true));
-    }
-    if input.compress_geometry {
-        request.insert("compressGeometry".into(), json!(true));
-    }
-    if input.delight {
-        request.insert("delight".into(), json!(true));
-    }
-    if input.export_uv == Some(false) {
-        request.insert("exportUv".into(), json!(false));
-    }
-    if input.texture_fast {
-        request.insert("textureFast".into(), json!(true));
-        if texture_quality != "standard" {
-            warnings.push("textureFast only speeds up the standard texture tier, so it is ignored here.".into());
+    } else {
+        if input.auto_size {
+            request.insert("autoSize".into(), json!(true));
         }
-    }
-    if let Some(s) = input.model_seed {
-        request.insert("modelSeed".into(), json!(s));
-    }
-    if let Some(s) = input.texture_seed {
-        request.insert("textureSeed".into(), json!(s));
+        match input.texture_alignment.as_deref() {
+            Some("original_image") => {}
+            Some("geometry") | None => {
+                // The Studio's default (fit to mesh) differs from the engine's, so it is sent.
+                request.insert("textureAlignment".into(), json!("geometry"));
+            }
+            Some(_) => problems.push(problem("INVALID_OPTION", "textureAlignment must be one of: original_image, geometry.", Some("textureAlignment"))),
+        }
+        if input.autofix_image {
+            request.insert("autofixImage".into(), json!(true));
+        }
+        if input.compress_geometry {
+            request.insert("compressGeometry".into(), json!(true));
+        }
+        if input.delight {
+            request.insert("delight".into(), json!(true));
+        }
+        if input.export_uv == Some(false) {
+            request.insert("exportUv".into(), json!(false));
+        }
+        // Only on a textured model at standard quality, as the Studio sends it.
+        if input.texture_fast {
+            if output != "textured" {
+                warnings.push("textureFast speeds up texturing, and this model is untextured, so it is ignored here.".into());
+            } else if texture_quality != "standard" {
+                warnings.push("textureFast only speeds up the standard texture tier, so it is ignored here.".into());
+            } else {
+                request.insert("textureFast".into(), json!(true));
+            }
+        }
+        if let Some(s) = input.model_seed {
+            request.insert("modelSeed".into(), json!(s));
+        }
+        if let Some(s) = input.texture_seed {
+            request.insert("textureSeed".into(), json!(s));
+        }
     }
     if let Some(t) = &metadata.title {
         request.insert("title".into(), json!(t));
@@ -650,19 +794,33 @@ pub fn plan_limits(client: &Client) -> Option<Value> {
     client.get("/3d/entitlements").ok().map(|v| v.get("entitlements").cloned().unwrap_or(v)).filter(Value::is_object)
 }
 
-/// Every plan rule a request breaks (the SDK's `checkEntitlements`).
+/// Every plan rule a request breaks (the SDK's `checkEntitlements`). A free account may run plain
+/// Zetta N2 generations only; anything else gets one answer, PLAN_REQUIRED.
 pub fn check_entitlements(request: &Value, ent: &Value) -> Vec<Problem> {
     let flag = |k: &str| ent[k].as_bool().unwrap_or(true);
     let num = |k: &str| ent[k].as_f64().unwrap_or(f64::MAX);
-    if ent["allowsPrivateGenerations"].as_bool() == Some(false) {
-        return vec![problem("PLAN_REQUIRED", PLAN_REQUIRED_MESSAGE, Some("plan"))];
+    let generation = &request["spec"]["generation"];
+    let post: Vec<&str> = request["spec"]["postProcess"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let named = request["model"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    let on_n2 = named == FREE_ENGINE && !generation.is_null();
+    let plain = !generation.is_null() && post.is_empty();
+    if ent["allowsPrivateGenerations"].as_bool() == Some(false) && !(on_n2 && plain) {
+        let message = if plain && generation["base"] != "gaussian_splat" {
+            let engine = if GENERATE_ENGINES.contains(&named.as_str()) { format!("{} needs a paid plan", engine_label(&named)) } else { "This needs a paid plan".to_string() };
+            format!("{engine}. Free accounts generate with Zetta N2 (engine n2) from their free credits; choose a plan for every engine.")
+        } else {
+            PLAN_REQUIRED_MESSAGE.to_string()
+        };
+        return vec![problem("PLAN_REQUIRED", message, Some("plan"))];
     }
     let mut problems = Vec::new();
-    let generation = &request["spec"]["generation"];
     let base = generation["base"].as_str().unwrap_or("");
     let modifiers: Vec<&str> = generation["modifiers"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
-    let post: Vec<&str> = request["spec"]["postProcess"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     let model = if generation.is_null() && post.contains(&"smart_topology") { "r1".to_string() } else { request["model"].as_str().unwrap_or("n25").trim().to_ascii_lowercase() };
+    // Zetta N3 rides N2.5's flag, as on the server.
+    if model == "n3" && !flag("allowsZettaN25") {
+        problems.push(problem("MODEL_NOT_AVAILABLE", format!("Zetta N3 is available on paid plans. {PLAN_REQUIRED_MESSAGE}"), Some("engine")));
+    }
     if model == "n25" && !flag("allowsZettaN25") {
         problems.push(problem("MODEL_NOT_AVAILABLE", format!("Zetta N2.5 is available on paid plans. {PLAN_REQUIRED_MESSAGE}"), Some("engine")));
     }
@@ -676,7 +834,8 @@ pub fn check_entitlements(request: &Value, ent: &Value) -> Vec<Problem> {
         problems.push(problem("PRIVATE_NOT_AVAILABLE", "Keeping a model private is available on paid plans. Models made on your plan are public.", Some("availability")));
     }
     let views = request["multiViewImages"].as_array().map_or(0, Vec::len) as f64;
-    let max_views = num("maxMultiViewImages");
+    // Zetta N2 takes the whole set of views on every plan, free accounts included.
+    let max_views = if on_n2 { num("maxMultiViewImages").max(4.0) } else { num("maxMultiViewImages") };
     if views > 0.0 {
         if max_views <= 0.0 {
             problems.push(problem("MULTI_VIEW_NOT_AVAILABLE", "Multi-view input is available on paid plans. Your plan generates from a single reference image.", Some("views")));
@@ -687,17 +846,18 @@ pub fn check_entitlements(request: &Value, ent: &Value) -> Vec<Problem> {
     if modifiers.contains(&"multi_view") && views == 0.0 && max_views <= 0.0 {
         problems.push(problem("MULTI_VIEW_NOT_AVAILABLE", "Multi-view input is available on paid plans. Your plan generates from a single reference image.", Some("views")));
     }
-    if base == "lowpoly" && !flag("allowsLowPoly") {
+    if base == "lowpoly" && !flag("allowsLowPoly") && !on_n2 {
         problems.push(problem("LOWPOLY_NOT_AVAILABLE", "Low-poly generation is available on paid plans. Your plan generates at standard density.", Some("quality")));
     }
     if request["polygonType"] == "quadrilateral" && !flag("allowsQuadMesh") {
         problems.push(problem("QUAD_MESH_NOT_AVAILABLE", "Quad meshes are available on paid plans, on both low-poly generation and retopology. Your plan outputs triangles.", Some("polygonType")));
     }
-    if modifiers.contains(&"custom_face_count") && !flag("allowsCustomFaceCount") {
+    // On Zetta N2 the polygon count and Ultra are open on every plan.
+    if modifiers.contains(&"custom_face_count") && !flag("allowsCustomFaceCount") && !on_n2 {
         problems.push(problem("CUSTOM_FACE_COUNT_NOT_AVAILABLE", "Choosing your own polygon count is available on paid plans. Your plan generates at the density its quality setting implies.", Some("faceCount")));
     }
     let asks_ultra = modifiers.contains(&"detailed_geometry") || request["faceCount"].as_u64().is_some_and(|c| c >= ULTRA_FACE_COUNT);
-    if asks_ultra && num("maxFaceCount") < ULTRA_FACE_COUNT as f64 {
+    if asks_ultra && num("maxFaceCount") < ULTRA_FACE_COUNT as f64 && !on_n2 {
         problems.push(problem("ULTRA_DETAIL_NOT_AVAILABLE", "Ultra detail is available on paid plans. Your plan can generate at every other quality level.", Some("quality")));
     }
     problems
@@ -947,7 +1107,9 @@ pub fn asset_summary(generation: &Value, site_url: &str) -> Value {
         "kind": generation["selectedFeature"],
         "engine": engine,
         "engineLabel": engine.map(|e| match e {
+            "n3" => "Zetta N3",
             "n25" => "Zetta N2.5",
+            "n2" => "Zetta N2",
             "np1" => "Zetta Np1",
             "np15" => "Zetta Np1.5",
             "r1" => "Zetta R1",
@@ -1055,7 +1217,7 @@ pub fn run_paid_job(client: &Client, job: PaidJob, out: Out, prepare: impl FnOnc
 // ------------------------------------------------------------------------------- the command
 
 pub fn run(client: &Client, a: GenerateArgs, out: Out) -> ZResult<u8> {
-    let engine = engine_id(a.engine.as_deref())?;
+    let named = engine_id(a.engine.as_deref())?;
     let views = parse_views(&a.view)?;
     let has_views = !views.is_empty();
     if a.prompt.is_none() && a.image.is_none() && !has_views {
@@ -1068,11 +1230,16 @@ pub fn run(client: &Client, a: GenerateArgs, out: Out) -> ZResult<u8> {
         return Err(ZettaError::usage("--draw-missing goes with --view."));
     }
     let limits = plan_limits(client);
-    // Text to 3D as the Studio does it: a picture from the prompt, then a model from the picture.
-    let text_first = a.prompt.is_some() && a.image.is_none() && !has_views;
+    // Unnamed: N3 on a paid plan, N2 (the free accounts' engine) on a free one.
+    let engine = named.unwrap_or_else(|| default_engine_for(limits.as_ref()).to_string());
+    // Text to 3D as the Studio does it: a picture from the prompt, then a model from the picture
+    // (except on N3 and N2, which build from the prompt itself).
+    let text_first = a.prompt.is_some() && a.image.is_none() && !has_views && needs_image_for_prompt(&engine);
     let options = |image_url: Option<String>, views: Vec<(String, String)>| GenInput {
         engine: engine.clone(),
         prompt: a.prompt.clone(),
+        negative_prompt: a.negative_prompt.clone(),
+        upscale: a.upscale,
         image_url,
         image_from_prompt: text_first,
         views,
@@ -1095,7 +1262,8 @@ pub fn run(client: &Client, a: GenerateArgs, out: Out) -> ZResult<u8> {
         title: a.title.clone(),
         tags: a.tag.clone(),
         availability: a.visibility.clone(),
-        allows_custom_face_count: limits.as_ref().and_then(|l| l["allowsCustomFaceCount"].as_bool()),
+        // Zetta N2 takes a polygon count on every plan, free accounts included.
+        allows_custom_face_count: if engine == FREE_ENGINE { None } else { limits.as_ref().and_then(|l| l["allowsCustomFaceCount"].as_bool()) },
     };
 
     // 1. Validate and price with placeholders, before uploading or generating anything.
@@ -1193,9 +1361,64 @@ mod tests {
         let bare = build_generate(&GenInput { image_url: Some(IMG.into()), quality: Some("lowpoly".into()), output: Some("geometry".into()), ..input("n25") }).unwrap();
         assert_eq!((bare.request["generationType"].clone(), bare.request["faceCount"].clone()), (json!("Geometry"), json!(20_000)));
         assert!(engine_id(Some("n1")).unwrap_err().message.contains("retired"));
-        assert_eq!(engine_id(Some("n2.5")).unwrap(), "n25");
+        assert_eq!(engine_id(Some("n2.5")).unwrap().as_deref(), Some("n25"));
+        assert_eq!(engine_id(None).unwrap(), None);
         let ent = json!({ "allowsPrivateGenerations": false });
         assert_eq!(check_entitlements(&parts.request, &ent)[0].code, "PLAN_REQUIRED");
+    }
+
+    #[test]
+    fn n3_builds_from_words_with_its_own_options() {
+        // Text goes straight to the engine, with a negative prompt; no polygon type (triangles only).
+        let t = build_generate(&GenInput { prompt: Some("a carved chest".into()), negative_prompt: Some(" text, logos ".into()), ..input("n3") }).unwrap();
+        assert_eq!(
+            t.request,
+            json!({ "spec": { "generation": { "base": "textured", "modifiers": ["pbr"] } }, "prompt": "a carved chest", "negativePrompt": "text, logos", "faceCount": 1_000_000, "textureAlignment": "geometry", "model": "n3", "origin": "z3d" })
+        );
+        assert!(t.warnings.is_empty(), "no picture is drawn first on n3: {:?}", t.warnings);
+        assert!(!needs_image_for_prompt("n3") && !needs_image_for_prompt("n2") && needs_image_for_prompt("n25"));
+        // Ultra opens at 2,000,000 and reaches 5,000,000; 8K textures and upscaling a picture.
+        let ultra = build_generate(&GenInput { image_url: Some(IMG.into()), quality: Some("ultra".into()), texture_quality: Some("8k".into()), upscale: true, ..input("n3") }).unwrap();
+        assert_eq!((ultra.request["faceCount"].clone(), ultra.request["upscale"].clone()), (json!(2_000_000), json!(true)));
+        assert_eq!(ultra.quote["generation"]["modifiers"], json!(["pbr", "detailed_geometry", "extreme_texture"]));
+        assert!(build_generate(&GenInput { image_url: Some(IMG.into()), quality: Some("ultra".into()), face_count: Some(5_000_000), ..input("n3") }).is_ok());
+        // What N3 refuses, before anything is charged.
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), quality: Some("lowpoly".into()), ..input("n3") }), ["LOWPOLY_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), quad: true, ..input("n3") }), ["QUADS_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), face_count: Some(10_000), ..input("n3") }), ["FACE_COUNT_OUT_OF_RANGE"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), negative_prompt: Some("x".into()), ..input("n3") }), ["NEGATIVE_PROMPT_NEEDS_PROMPT"]);
+        assert_eq!(codes(&GenInput { prompt: Some("a chest".into()), upscale: true, ..input("n3") }), ["UPSCALE_NEEDS_PICTURE"]);
+        assert_eq!(codes(&GenInput { prompt: Some("a chest".into()), negative_prompt: Some("x".repeat(256)), ..input("n3") }), ["NEGATIVE_PROMPT_TOO_LONG"]);
+        assert_eq!(codes(&GenInput { prompt: Some("a chest".into()), negative_prompt: Some("x".into()), ..input("n25") }), ["NEGATIVE_PROMPT_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), upscale: true, ..input("np15") }), ["UPSCALE_NOT_SUPPORTED"]);
+        let parts = build_generate(&GenInput { image_url: Some(IMG.into()), parts: true, ..input("n3") }).unwrap();
+        assert_eq!(parts.request["spec"]["generation"], json!({ "base": "geometry_only", "modifiers": ["generate_parts"] }));
+    }
+
+    #[test]
+    fn n2_is_plain_and_open_to_free_accounts() {
+        let free = json!({ "allowsPrivateGenerations": false, "allowsCustomFaceCount": false, "maxMultiViewImages": 0, "maxFaceCount": 500_000, "allowsLowPoly": false, "allowsZettaN25": false, "allowsZettaNp1": false });
+        let plain = build_generate(&GenInput { prompt: Some("a ceramic teapot".into()), ..input("n2") }).unwrap();
+        // No tuning options on N2: not even the Studio's texture alignment travels.
+        assert_eq!(plain.request, json!({ "spec": { "generation": { "base": "textured", "modifiers": ["pbr"] } }, "prompt": "a ceramic teapot", "faceCount": 1_000_000, "model": "n2", "origin": "z3d" }));
+        assert!(check_entitlements(&plain.request, &free).is_empty(), "a plain N2 model is free-account work");
+        // Ultra, a polygon count of its own and four views are open on N2 for every plan.
+        let views = vec![("front".into(), IMG.into()), ("back".into(), IMG.into()), ("left".into(), IMG.into()), ("right".into(), IMG.into())];
+        let rich = build_generate(&GenInput { views, quality: Some("ultra".into()), face_count: Some(1_800_000), ..input("n2") }).unwrap();
+        assert!(check_entitlements(&rich.request, &free).is_empty(), "{:?}", check_entitlements(&rich.request, &free));
+        // Every other engine needs a plan, with a message saying what a free account can use.
+        let n3 = build_generate(&GenInput { image_url: Some(IMG.into()), ..input("n3") }).unwrap();
+        let refused = check_entitlements(&n3.request, &free);
+        assert_eq!(refused[0].code, "PLAN_REQUIRED");
+        assert!(refused[0].message.contains("Zetta N3 needs a paid plan") && refused[0].message.contains("engine n2"), "{}", refused[0].message);
+        assert_eq!(fail_on_problems(&refused, "x").message, refused[0].message);
+        // N2 refuses what it doesn't have.
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), model_seed: Some(4), delight: true, ..input("n2") }), ["TUNING_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), texture_quality: Some("detailed".into()), ..input("n2") }), ["TEXTURE_QUALITY_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), parts: true, ..input("n2") }), ["PARTS_NOT_SUPPORTED"]);
+        assert_eq!(codes(&GenInput { image_url: Some(IMG.into()), face_count: Some(1_600_000), ..input("n2") }), ["FACE_COUNT_OUT_OF_RANGE"]);
+        // The default engine follows the plan.
+        assert_eq!((default_engine_for(Some(&free)), default_engine_for(Some(&json!({ "allowsPrivateGenerations": true }))), default_engine_for(None)), ("n2", "n3", "n3"));
     }
 
     #[test]
@@ -1229,13 +1452,14 @@ mod tests {
         let out = Out { json: true };
         assert_eq!(run(&client, args(&["-i", IMG, "--dry-run"]), out).unwrap(), exit::OK);
         assert!(server.last("POST", "/api/3d/generations").is_none());
-        assert_eq!(server.last("POST", "/api/3d/quote").unwrap().json(), json!({ "generation": { "base": "textured", "modifiers": ["pbr"] }, "model": "n25" }));
+        // A paid plan that names no engine gets Zetta N3.
+        assert_eq!(server.last("POST", "/api/3d/quote").unwrap().json(), json!({ "generation": { "base": "textured", "modifiers": ["pbr"] }, "model": "n3" }));
         let refused = run(&client, args(&["-i", IMG]), out).unwrap_err();
         assert_eq!(refused.code, "SPEND_NOT_CONFIRMED");
         assert!(server.last("POST", "/api/3d/generations").is_none());
         let limit = run(&client, args(&["-i", IMG, "--max-credits", "10"]), out).unwrap_err();
         assert_eq!(limit.code, "SPEND_LIMIT");
-        let conflict = run(&client, args(&["-i", IMG, "--parts", "--quads", "--yes"]), out).unwrap_err();
+        let conflict = run(&client, args(&["-i", IMG, "--engine", "n2.5", "--parts", "--quads", "--yes"]), out).unwrap_err();
         assert_eq!((conflict.code.as_str(), conflict.exit_code()), ("BUILD_PROBLEMS", exit::USAGE));
     }
 
@@ -1289,13 +1513,30 @@ mod tests {
             Route::json("POST", "/api/3d/generations", json!({ "generation": { "id": 9, "status": "queued" }, "quote": { "credits": 30 }, "charged": true })),
         ]);
         let out = Out { json: true };
-        run(&api.client(), args(&["-p", "a wooden chest", "--dry-run"]), out).unwrap();
+        run(&api.client(), args(&["-p", "a wooden chest", "--engine", "n2.5", "--dry-run"]), out).unwrap();
         assert!(api.last("POST", "/api/2d/generate").is_none(), "a dry run makes no picture");
-        run(&api.client(), args(&["-p", "a wooden chest", "--quality", "lowpoly", "--yes"]), out).unwrap();
+        run(&api.client(), args(&["-p", "a wooden chest", "--engine", "n2.5", "--quality", "lowpoly", "--yes"]), out).unwrap();
         assert_eq!(api.last("POST", "/api/2d/generate").unwrap().json(), json!({ "prompt": "a wooden chest", "for3D": true }));
         let created = api.last("POST", "/api/3d/generations").unwrap().json();
         assert_eq!((created["prompt"].clone(), created["imageFromPrompt"].clone(), created["imageUrl"].clone()), (json!("a wooden chest"), json!(true), json!("https://files.example/k.png")));
         assert_eq!(created["spec"]["generation"]["base"], "lowpoly");
         assert!(storage.last("PUT", "/put").is_some());
+    }
+
+    #[test]
+    fn a_free_account_generates_on_n2_from_the_words() {
+        let api = TestServer::start(vec![
+            Route::json("GET", "/api/3d/entitlements", json!({ "entitlements": { "allowsPrivateGenerations": false, "allowsCustomFaceCount": false, "maxMultiViewImages": 0, "maxFaceCount": 500_000 } })),
+            Route::json("POST", "/api/3d/quote", json!({ "credits": 20, "lines": [] })),
+            Route::json("POST", "/api/3d/generations", json!({ "generation": { "id": 12, "status": "queued" }, "quote": { "credits": 20 }, "charged": true })),
+        ]);
+        let out = Out { json: true };
+        run(&api.client(), args(&["-p", "a ceramic teapot", "--yes"]), out).unwrap();
+        assert!(api.last("POST", "/api/2d/generate").is_none(), "no picture is drawn: N2 builds from the words");
+        let created = api.last("POST", "/api/3d/generations").unwrap().json();
+        assert_eq!((created["model"].clone(), created["prompt"].clone()), (json!("n2"), json!("a ceramic teapot")));
+        let refused = run(&api.client(), args(&["-p", "a teapot", "--engine", "n3", "--yes"]), out).unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.exit_code()), ("PLAN_REQUIRED", exit::ACCESS));
+        assert!(refused.hint.as_deref().unwrap_or("").contains("--engine n2"));
     }
 }

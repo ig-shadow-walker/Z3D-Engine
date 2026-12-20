@@ -135,7 +135,8 @@ export class Input {
       }
       return { x: 0, y: 0 };
     };
-    const key = (code: string) => this.keys.has(code) || this.held.has(code);
+    // z3d presses a key by its code or, for a letter or digit, by itself ("W" is "KeyW").
+    const key = (code: string) => this.keys.has(code) || this.held.has(code) || this.held.has(code.replace(/^(Key|Digit)(?=.$)/, ""));
 
     for (const [action, list] of Object.entries(this.bindings)) {
       this.before.set(action, this.state.get(action)?.active ?? false);

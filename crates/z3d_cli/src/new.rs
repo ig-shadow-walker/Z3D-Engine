@@ -201,8 +201,14 @@ fn write_template(dir: &Path, name: &str, engine_version: &str, physics: Option<
     let two_d = look.is_2d();
     if two_d && let Some(engine @ (crate::physics::PhysicsEngine::Jolt | crate::physics::PhysicsEngine::Physx)) = physics {
         return Err(format!(
-            "{} is 3D only, and the {} look makes a 2D game: use --physics rapier or avian, or a 3D look.",
+            "{} is 3D only, and the {} look makes a 2D game: use --physics rapier (the default for 2D), or a 3D look.",
             engine.name(),
+            look.key()
+        ));
+    }
+    if !two_d && physics == Some(crate::physics::PhysicsEngine::Rapier) {
+        return Err(format!(
+            "Rapier is for 2D games, and the {} look makes a 3D game: use --physics jolt (the default for 3D) or physx, or a 2D look (pixel, hd2d).",
             look.key()
         ));
     }

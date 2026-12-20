@@ -22,7 +22,8 @@ const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
 
 #[derive(clap::Args, Clone, Debug)]
 pub struct ImportArgs {
-    /// What to bring in: a Zetta 3D asset id (or asset:<id>), a .glb file, or an https address of a .glb.
+    /// What to bring in: a Zetta 3D asset id (or asset:<id>), a .glb or .fbx file (an FBX is
+    /// turned into a GLB, its textures put inside), or an https address of either.
     pub source: String,
     /// Its name in the game (letters, digits and dashes; default: its title or file name).
     #[arg(long)]
@@ -40,6 +41,10 @@ pub struct ImportArgs {
     /// Replace a model of the same name.
     #[arg(long)]
     pub force: bool,
+    /// A dressed character's outfit config (`.outfit.json`, from the Studio's Outfit tab), when
+    /// it isn't found by itself: inside the GLB, beside the file, or in the Zetta 3D library.
+    #[arg(long, value_name = "FILE")]
+    pub outfit: Option<PathBuf>,
 }
 
 /// Which kind of game, and where its models go.
@@ -96,7 +101,7 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 pub fn parse_glb(bytes: &[u8]) -> ZResult<Glb> {
     let bad = |why: &str| ZettaError::new("INVALID_INPUT", format!("That isn't a usable .glb file: {why}."));
     if u32_at(bytes, 0) != Some(GLB_MAGIC) {
-        return Err(bad("it doesn't start with glTF (a .gltf, .fbx or .obj needs converting: `z3d zetta refine convert <id> --format glb`)"));
+        return Err(bad("it doesn't start with glTF (a .gltf or .obj needs converting: `z3d zetta refine convert <id> --format glb`; an .fbx file is turned into a GLB by itself)"));
     }
     if u32_at(bytes, 4) != Some(2) {
         return Err(bad("it isn't glTF 2.0"));
@@ -328,6 +333,8 @@ pub struct Origin {
     /// Another service's record of how it was made (`z3d tripo import`, …): the service's id
     /// and its flat fields, written as their own table, e.g. `[tripo]`.
     pub service: Option<(&'static str, Value)>,
+    /// A dressed character's outfit config, found with the model (`outfit.rs`).
+    pub outfit: Option<super::outfit::Found>,
 }
 
 /// Fetches the source's GLB bytes; returns them, where they came from, and a default name.
@@ -350,20 +357,50 @@ fn fetch(profile: Option<&str>, source: &str, scratch: &Path, out: Out) -> ZResu
         let path = files.first().and_then(|f| f["path"].as_str()).map(PathBuf::from).ok_or_else(|| ZettaError::new("DOWNLOAD_FAILED", "Nothing was downloaded."))?;
         let bytes = std::fs::read(&path)?;
         let name = generation["title"].as_str().map(jobs::slug).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("asset-{id}"));
-        return Ok((bytes, Origin { kind: "zetta", asset_id: Some(id), generation: Some(generation), ..Origin::default() }, name));
+        // A dressed character: how its garments' cloth moves is saved beside it.
+        let outfit = super::outfit::from_library(&client, &Client::anonymous(Profile::pick(profile)?), id);
+        return Ok((bytes, Origin { kind: "zetta", asset_id: Some(id), generation: Some(generation), outfit, ..Origin::default() }, name));
     }
     if source.starts_with("https://") || source.starts_with("http://") {
         let client = Client::anonymous(Profile::pick(profile)?);
         let path = scratch.join("download.glb");
         client.download(source, &path)?;
-        let stem = source.split(['?', '#']).next().unwrap_or(source).rsplit('/').next().unwrap_or("model").trim_end_matches(".glb").to_string();
-        return Ok((std::fs::read(&path)?, Origin { kind: "url", url: Some(source.to_string()), ..Origin::default() }, jobs::slug(&stem)));
+        let stem = source.split(['?', '#']).next().unwrap_or(source).rsplit('/').next().unwrap_or("model").trim_end_matches(".glb").trim_end_matches(".fbx").to_string();
+        let mut bytes = std::fs::read(&path)?;
+        if crate::fbx::is_fbx(&bytes) {
+            let fbx = scratch.join("download.fbx");
+            std::fs::rename(&path, &fbx)?;
+            bytes = from_fbx(&fbx, out)?;
+        }
+        return Ok((bytes, Origin { kind: "url", url: Some(source.to_string()), ..Origin::default() }, jobs::slug(&stem)));
     }
     let path = Path::new(source);
-    let bytes = std::fs::read(path).map_err(|e| ZettaError::new("FILE_NOT_FOUND", format!("Couldn't read {source}: {e}")))?;
+    let mut bytes = std::fs::read(path).map_err(|e| ZettaError::new("FILE_NOT_FOUND", format!("Couldn't read {source}: {e}")))?;
+    if crate::fbx::is_fbx(&bytes) {
+        bytes = from_fbx(path, out)?;
+    }
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "model".into());
     let full = std::fs::canonicalize(path).map(|p| p.display().to_string()).unwrap_or_else(|_| source.to_string());
-    Ok((bytes, Origin { kind: "file", file: Some(full), ..Origin::default() }, jobs::slug(&stem)))
+    let outfit = parse_glb(&bytes).ok().and_then(|glb| super::outfit::beside(path, &glb));
+    Ok((bytes, Origin { kind: "file", file: Some(full), outfit, ..Origin::default() }, jobs::slug(&stem)))
+}
+
+/// An FBX file as a GLB (`crate::fbx`), saying what came over.
+fn from_fbx(path: &Path, out: Out) -> ZResult<Vec<u8>> {
+    let converted = crate::fbx::to_glb(path).map_err(|e| ZettaError::new("INVALID_INPUT", format!("Couldn't bring in the FBX: {e}.")))?;
+    let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    out.note(&format!(
+        "Turned the FBX into a GLB: {}, {}, {}{}{}.",
+        plural(converted.meshes, "mesh", "meshes"),
+        plural(converted.materials, "material", "materials"),
+        plural(converted.textures, "texture", "textures"),
+        if converted.skinned { ", skinned" } else { "" },
+        if converted.animations > 0 { format!(", {}", plural(converted.animations, "animation", "animations")) } else { String::new() }
+    ));
+    for note in &converted.notes {
+        out.note(note);
+    }
+    Ok(converted.glb)
 }
 
 fn bounds_table(b: &Bounds) -> toml::Table {
@@ -493,11 +530,32 @@ pub fn place(game: &Game, bytes: &[u8], origin: &Origin, default_name: String, a
         return Err(ZettaError::new("CONFLICT", format!("{}/{name}.glb is already there.", game.models_folder())).hint("Pick another --name, or replace it with --force."));
     }
     let mut glb = parse_glb(bytes)?;
+    // A dressed character's outfit: the one asked for, the one found with it, or the one inside it.
+    let mut outfit = match &args.outfit {
+        Some(path) => {
+            let config: Value = std::fs::read(path)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .filter(super::outfit::is_outfit)
+                .ok_or_else(|| ZettaError::new("INVALID_INPUT", format!("{} isn't an outfit config (a zetta-outfit .outfit.json from the Studio's Outfit tab).", path.display())))?;
+            Some(super::outfit::Found { config, from: path.display().to_string() })
+        }
+        None => origin.outfit.clone().or_else(|| super::outfit::embedded(&glb).map(|config| super::outfit::Found { config, from: "the model itself".into() })),
+    };
     let n = normalise(&mut glb, args.size, args.height, facing, &name)?;
+    // Measured for the model as it's now placed, and put inside it: both engines' games read it there.
+    if let Some(found) = &mut outfit {
+        super::outfit::rescale(&mut found.config, n.scale, n.translation[1]);
+        super::outfit::embed(&mut glb, &found.config);
+    }
     std::fs::create_dir_all(&folder)?;
     std::fs::write(&target, write_glb(&glb))?;
     let note = folder.join(format!("{name}.gen.toml"));
     std::fs::write(&note, gen_toml(&name, origin, &n, args.size, args.height))?;
+    let outfit_file = format!("{}/{name}.outfit.json", game.models_folder());
+    if let Some(found) = &outfit {
+        std::fs::write(folder.join(format!("{name}.outfit.json")), serde_json::to_string_pretty(&found.config).unwrap_or_default())?;
+    }
     let relative = format!("{}/{name}.glb", game.models_folder());
     Ok(json!({
         "imported": true,
@@ -511,6 +569,7 @@ pub fn place(game: &Game, bytes: &[u8], origin: &Origin, default_name: String, a
         "sizeAfter": n.size,
         "measured": n.measured,
         "use": game.usage(&name),
+        "outfit": outfit.as_ref().map(|f| json!({ "from": f.from, "cloths": super::outfit::cloths(&f.config), "file": outfit_file })),
     }))
 }
 
@@ -523,6 +582,16 @@ pub fn run(profile: Option<&str>, args: ImportArgs, out: Out) -> ZResult<u8> {
         let mut text = format!("Brought {} into {} ({size} m, standing on the floor).", v["name"].as_str().unwrap_or(""), v["path"].as_str().unwrap_or(""));
         if v["measured"] == false {
             text.push_str(" Its bounds couldn't be measured, so it keeps its own scale and position.");
+        }
+        if let Some(outfit) = v["outfit"].as_object() {
+            let cloths = outfit["cloths"].as_u64().unwrap_or(0);
+            text.push_str(&format!(
+                "\nIts outfit (from {}) is inside it: {} cloth garment{}, moved by Zetta's own solver as soon as it's spawned. A copy is at {}.",
+                outfit["from"].as_str().unwrap_or("?"),
+                cloths,
+                if cloths == 1 { "" } else { "s" },
+                outfit["file"].as_str().unwrap_or("")
+            ));
         }
         text.push_str(&format!("\nUse it: {}", v["use"].as_str().unwrap_or("")));
         text
@@ -606,7 +675,7 @@ mod tests {
         let file = dir.join("Wooden Chest.glb");
         std::fs::write(&file, sample()).unwrap();
         let game = Game { dir: dir.clone(), threejs: true };
-        let args = ImportArgs { source: file.display().to_string(), name: None, size: Some(1.0), height: true, facing: None, force: false };
+        let args = ImportArgs { source: file.display().to_string(), name: None, size: Some(1.0), height: true, facing: None, force: false, outfit: None };
         let v = import_into(&game, None, &args, Out { json: true }).unwrap();
         assert_eq!((v["path"].as_str(), v["use"].as_str()), (Some("public/models/generated/wooden-chest.glb"), Some("new GLTFLoader().loadAsync(\"models/generated/wooden-chest.glb\")")));
         check_glb(&std::fs::read(dir.join("public/models/generated/wooden-chest.glb")).unwrap());

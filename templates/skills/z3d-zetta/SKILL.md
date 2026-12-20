@@ -1,6 +1,6 @@
 ---
 name: z3d-zetta
-description: Making a game's 3D models, pictures and textures with Zetta 3D from inside a z3d game (z3d connect zetta, z3d zetta) - text, a picture or several views to a 3D model (engines n2.5, np1, np1.5), retopology, parts, UVs, retexturing, rigging and format conversion for games, concept art and reference pictures (generate, edit, combine, remove backgrounds), AI texture maps, the person's Zetta 3D library, pipelines and batches, credits, plans and API keys, and bringing the results into the game (z3d zetta import). Use when the game needs a model, character, prop, creature, building or texture made, a concept picture drawn, an existing Zetta 3D model pulled in, or when the person mentions Zetta 3D. Designing the asset first is z3d-concept-*.
+description: Making a game's 3D models, pictures and textures with Zetta 3D from inside a z3d game (z3d connect zetta, z3d zetta) - text, a picture or several views to a 3D model (engines n3, n2.5, n2, np1, np1.5), retopology, parts, UVs, retexturing, rigging and format conversion for games, concept art and reference pictures (generate, edit, combine, remove backgrounds) and the picture tools (cut-outs and sprites, select and replace, scenes, layers, vectors, upscaling textures, reframing), AI texture maps, free accounts (Zetta N2 models and 10 free pictures), the person's Zetta 3D library, pipelines and batches, credits, plans and API keys, and bringing the results into the game (z3d zetta import). Use when the game needs a model, character, prop, creature, building or texture made, a concept picture drawn, an existing Zetta 3D model pulled in, or when the person mentions Zetta 3D. Designing the asset first is z3d-concept-*.
 ---
 
 # Zetta 3D
@@ -26,7 +26,7 @@ Read the one you need when that part of the work starts:
 | --- | --- |
 | `references/generating.md` | making a model: engines, every option, limits, game budgets |
 | `references/refining.md` | retopology, parts, UVs, retexturing, rigging, converting |
-| `references/images.md` | concept art and reference pictures, edits, backgrounds, texture maps |
+| `references/images.md` | concept art and reference pictures, edits, the picture tools (cut-outs, sprites, layers, upscaling), backgrounds, texture maps |
 | `references/library.md` | listing, waiting, downloading, importing, sharing, deleting models |
 | `references/pipelines.md` | the same steps over many inputs: writing, drafting and running pipelines, batches, draft runs |
 | `references/account-errors.md` | sign-in, plans, credits, billing, API keys, every error code |
@@ -45,8 +45,18 @@ Check before anything else (free): `z3d connections --check`, or `z3d zetta stat
 
 ## Money (read this)
 
-Making things costs credits (1 credit = €0.01) and needs a paid plan; without one, paid commands
-stop with PLAN_REQUIRED (exit code 4) and nothing is spent.
+Making things costs credits (1 credit = €0.01). What the account can do depends on its plan
+(`z3d zetta catalog entitlements`: `threeD.paidPlan`):
+
+- **Paid plan:** every engine (Zetta N3 is the default), the finishing tools, pipelines, and
+  unlimited pictures.
+- **Free account:** two things only. Plain Zetta N2 models from its free credits (`generate`
+  uses `--engine n2` there by itself: text, a picture or views, high or ultra, textured or not),
+  and 10 free pictures in all (generated, edited, combined, tool results and pictures drawn for
+  3D alike; flash at 1K; `images.freeImagesLeft` says how many are left). Everything else stops
+  with PLAN_REQUIRED (exit code 4) before anything is spent; the 11th picture stops with
+  FREE_IMAGES_USED. Tell the person once what a plan adds (`z3d zetta billing plans`, or
+  `z3d zetta account redeem <code>` for a trial) and carry on with what the account can do.
 
 1. Price it first: add `--dry-run`. Nothing is uploaded or spent; you get the price.
 2. Show the person the price and their balance (`z3d zetta account credits`), and get their yes.
@@ -81,8 +91,8 @@ z3d zetta account credits
 
 # A concept picture first (cheap), then the model from it
 z3d zetta image generate -p "a stylised wooden treasure chest, iron bands, plain background" --for-3d --out art/concepts
-z3d zetta generate -i art/concepts/chest.png --engine n2.5 --quality lowpoly --faces 4000 --dry-run
-z3d zetta generate -i art/concepts/chest.png --engine n2.5 --quality lowpoly --faces 4000 --max-credits 60
+z3d zetta generate -i art/concepts/chest.png --engine np1 --faces 4000 --dry-run
+z3d zetta generate -i art/concepts/chest.png --engine np1 --faces 4000 --max-credits 60
 z3d zetta asset wait 1234 --timeout 90s
 
 # Into the game: downloaded, sized to 0.8 m, standing on the ground
@@ -91,17 +101,32 @@ z3d zetta import 1234 --name chest --size 0.8
 
 Recipes by goal (details in the references):
 
-- A prop from text: `z3d zetta generate -p "<what>" --quality lowpoly --faces 5000`. Text first
-  becomes a picture, then the model.
-- From the person's picture: `z3d zetta generate -i <file> --remove-bg`.
+- A detailed model from text: `z3d zetta generate -p "<what>" --negative-prompt "text, logos"`
+  (Zetta N3, the default on a paid plan, builds from the words; high-poly, so retopologise it
+  for a game).
+- A game-budget prop: `z3d zetta generate -p "<what>" --engine np1 --faces 5000` (clean topology
+  to a budget), or `--engine n2.5 --quality lowpoly`. N3 has no low-poly level and no quads.
+- On a free account: `z3d zetta generate -p "<what>" --engine n2` (its default there), then
+  `z3d zetta import`. Retopology and the other finishing tools need a plan.
+- From the person's picture: `z3d zetta generate -i <file> --remove-bg` (`--upscale` on N3 for
+  a small picture).
 - A character from views: `z3d zetta generate --view front=<file> --view back=<file> --draw-missing`.
 - Game-ready character: generate, then `z3d zetta refine retopo <id> --faces 8000 --quads`,
   `z3d zetta asset rig-check <id>`, `z3d zetta refine rig <id> --rig-type biped`.
 - A different look on the same model: `z3d zetta refine texture <id> --prompt "<material>"`.
 - Parts that move or break separately: `z3d zetta refine segment <id> --smart`.
 - PBR maps for a texture: `z3d zetta asset texture-map <id> --map normal,roughness`.
+- A sprite, icon or UI piece on a transparent background: `z3d zetta image tool cutout <picture>`,
+  or `z3d zetta image tool sticker --description "<what>"` from words.
+- A texture or concept at a higher resolution: `z3d zetta image tool upscale <picture> --size 4K`.
+- One part of a concept changed or removed: `z3d zetta image tool select <picture> --action replace
+  --target "<part>" --instruction "<new>"`; parallax layers: `z3d zetta image tool layers`.
 - Something the person already made on Zetta 3D: `z3d zetta asset list --search <word>`,
   then `z3d zetta import <id>` (free).
+- A character dressed in the Studio's Outfit tab: `z3d zetta import <id>` brings its outfit too,
+  inside the GLB, and its garments' cloth runs on Zetta's own solver in Z3D and three.js games
+  as soon as it's spawned (z3d-cloth, z3d-threejs-cloth). A local GLB: the `.outfit.json` beside
+  it is found by its garments, or pass `--outfit <file>`.
 - Many inputs through the same steps: a pipeline, written as a recipe or drafted from a
   description (`references/pipelines.md`).
 

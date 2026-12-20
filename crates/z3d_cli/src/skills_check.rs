@@ -544,8 +544,16 @@ fn threejs_samples_typecheck() {
             let (_, blocks) = markdown_parts(&text);
             for (n, (language, code)) in blocks.iter().filter(|(l, _)| l == "ts" || l == "typescript").enumerate() {
                 let _ = language;
-                let name = format!("{}__{}__{}.ts", skill.name, file.replace(['/', '.'], "_"), n + 1);
-                fs::write(dir.join("src/game").join(&name), code).unwrap();
+                // A sample that names its file on its first line (`// src/game/systems/x/index.ts`)
+                // is written there, so samples of several files import each other.
+                let named = code.lines().next().map(str::trim).and_then(|l| l.strip_prefix("// ")).filter(|p| p.starts_with("src/game/") && p.ends_with(".ts") && !p.contains(' '));
+                let name = match named {
+                    Some(path) => path.trim_start_matches("src/game/").to_string(),
+                    None => format!("{}__{}__{}.ts", skill.name, file.replace(['/', '.'], "_"), n + 1),
+                };
+                let path = dir.join("src/game").join(&name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, code).unwrap();
                 samples.push((name, format!("{} {file}, TypeScript sample {}", skill.name, n + 1)));
             }
         }

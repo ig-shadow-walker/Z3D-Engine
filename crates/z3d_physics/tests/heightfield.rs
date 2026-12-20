@@ -3,9 +3,9 @@
 //! through, changing it rebuilds it, and how long big heightfields take to build. The same
 //! tests run on every engine:
 //!
-//! `cargo test -p z3d_physics --features rapier3d --test heightfield` (or avian3d, jolt, physx).
+//! `cargo test -p z3d_physics --features jolt --test heightfield` (or physx).
 //! With `-- --nocapture`, the build times are printed.
-#![cfg(any(feature = "avian3d", feature = "rapier3d", feature = "jolt", feature = "physx"))]
+#![cfg(any(feature = "jolt", feature = "physx"))]
 
 use std::time::{Duration, Instant};
 
@@ -91,8 +91,7 @@ fn rays_meet_the_ground_on_and_between_samples() {
     let mut app = app();
     let field = app.world_mut().spawn((ground(true), Transform::from_translation(PLACE))).id();
     steps(&mut app, 1);
-    // At samples (a hair off them: parry, under Avian and Rapier, can miss a ray that's
-    // exactly upright exactly on a line of the grid).
+    // At samples (a hair off them, so no ray runs exactly along a line of the grid).
     assert_ground_at(&mut app, 1.001, 1.002, 0.5, "at a sample of the flat part");
     assert_ground_at(&mut app, 7.002, 5.001, 1.5005, "at a sample of the slope");
     assert_ground_at(&mut app, 4.5, 1.25, 0.875, "halfway between samples on the slope");

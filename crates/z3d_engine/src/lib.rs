@@ -13,7 +13,7 @@ pub use bevy;
 
 /// Physics: bodies, colliders, collision events and questions, over the physics engine the
 /// game picks in z3d.toml (see [`physics`]'s documentation). That engine's own crate is
-/// re-exported in it too, such as `physics::avian3d`.
+/// re-exported in it too, such as `physics::z3d_jolt_sys`.
 pub use z3d_physics as physics;
 pub use z3d_presets as presets;
 
@@ -40,6 +40,10 @@ pub mod particles;
 pub mod navigation;
 #[cfg(feature = "terrain")]
 pub mod terrain;
+#[cfg(feature = "cloth")]
+pub mod cloth;
+#[cfg(feature = "3d")]
+pub mod outfit;
 #[cfg(feature = "vfx")]
 pub mod vfx;
 pub mod render;
@@ -60,6 +64,10 @@ pub mod prelude {
     };
     pub use crate::light2d::{Glow2d, Light2d, Lighting2d, NoShadow2d, NormalMap2d, Occluder2d};
     pub use crate::particles::{BurstParticles, ParticleStatus, Particles, RestartParticles};
+    #[cfg(feature = "cloth")]
+    pub use crate::cloth::{Cloth, ClothStatus, ResetCloth, Wind};
+    #[cfg(feature = "3d")]
+    pub use crate::outfit::{Outfit, OutfitStatus};
     pub use crate::audio::{Audio, AudioListener, AudioMixer, PauseSound, PlaySound, Sound, SoundState, SoundStatus, StopSound};
     pub use crate::input::{Actions, GamepadDetails, Gestures, TouchButton, TouchStick, TouchStickKnob};
     pub use crate::physics::prelude::*;
@@ -159,6 +167,33 @@ impl PluginGroup for Z3dPlugins {
                 Ok(config) => plugins = plugins.add(terrain::TerrainPlugin { config }),
                 Err(e) => error!("z3d.toml: {e}"),
             }
+        }
+        #[cfg(feature = "cloth")]
+        {
+            let wind = match self.settings.wind.as_ref().map(cloth::Wind::from_table) {
+                Some(Ok(wind)) => wind,
+                Some(Err(e)) => {
+                    error!("z3d.toml: {e}");
+                    cloth::Wind::default()
+                }
+                None => cloth::Wind::default(),
+            };
+            // Runs without a window compute cloth on the CPU, so a playtest gives the same
+            // result every time.
+            #[cfg(feature = "agent")]
+            let gpu = !agent::headless();
+            #[cfg(not(feature = "agent"))]
+            let gpu = true;
+            plugins = plugins.add(cloth::ClothPlugin { wind, physics: self.settings.physics.is_some(), gpu });
+        }
+        // Characters dressed on Zetta 3D: their garments' cloth, by Zetta's own solver, and the
+        // freedom painted on them read from their GLBs (`_CLOTH_FREEDOM` in the file: the glTF
+        // reader names an attribute that starts with `_` without it).
+        #[cfg(feature = "3d")]
+        {
+            plugins = plugins
+                .set(bevy::gltf::GltfPlugin::default().add_custom_vertex_attribute("CLOTH_FREEDOM", outfit::ATTRIBUTE_CLOTH_FREEDOM))
+                .add(outfit::OutfitPlugin);
         }
         plugins = plugins.add(saves::SavesPlugin {
             settings: self.settings.saves.clone(),
@@ -339,11 +374,26 @@ impl Plugin for SeedRandom {
 /// placed and shown.
 struct StartScene(Option<String>);
 
+/// The game's start scene, as z3d.toml names it.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct StartScenePath(pub Option<String>);
+
+/// The root of the scene the game opened: the start scene, or the one `z3d open` (or a
+/// playtest's `scene`) opened in its place.
+#[derive(Component, Clone, Debug)]
+pub struct OpenScene(pub String);
+
+/// Spawns a scene as the opened scene's root.
+pub fn open_scene_root(commands: &mut Commands, assets: &AssetServer, path: &str) -> Entity {
+    commands.spawn((OpenScene(path.to_string()), bevy::scene::ScenePatchInstance(assets.load(path.to_string())), Transform::default(), Visibility::default())).id()
+}
+
 impl Plugin for StartScene {
     fn build(&self, app: &mut App) {
+        app.insert_resource(StartScenePath(self.0.clone()));
         if let Some(path) = self.0.clone() {
             app.add_systems(Startup, move |mut commands: Commands, assets: Res<AssetServer>| {
-                commands.spawn((bevy::scene::ScenePatchInstance(assets.load(path.clone())), Transform::default(), Visibility::default()));
+                open_scene_root(&mut commands, &assets, &path);
             });
         }
     }

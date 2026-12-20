@@ -16,7 +16,7 @@ Constraints: platforms, style, things they ruled out, deadlines.
 ## Decisions
 - Camera: third person, 6 m behind, 30° down. (why)
 - Look: assets/looks/storm.look.toml, built on realistic. (why)
-- Physics: avian, 3D. Character controller for the player.
+- Physics: jolt, 3D. Character controller for the player.
 
 ## Done
 - Core loop playable: run, jump, collect cores, the storm closes in. playtests/loop.toml.

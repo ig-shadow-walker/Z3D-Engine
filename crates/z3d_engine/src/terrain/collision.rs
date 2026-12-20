@@ -1,7 +1,7 @@
 //! Terrain collision: static heightfield colliders built from the terrain's data, a port of
 //! Terrain3D's `Terrain3DCollision` (MIT, Copyright © 2023-2026 Cory Petkovsek, Roope Palmroos,
 //! and Contributors; see LICENSE-Terrain3D.txt) onto z3d's physics, so it works with whichever
-//! engine a game picks (Rapier, Avian, Jolt or PhysX).
+//! engine a game picks (Jolt or PhysX).
 //!
 //! `terrain.toml`'s `[collision]` (see FORMAT.md and [`CollisionSettings`]) picks the mode:
 //!
@@ -809,7 +809,7 @@ pub(super) mod tests {
         assert!(pieces(&app, terrain).is_empty());
     }
 
-    #[cfg(any(feature = "rapier3d", feature = "avian3d", feature = "jolt", feature = "physx"))]
+    #[cfg(any(feature = "jolt", feature = "physx"))]
     #[test]
     fn rays_meet_the_collider_where_the_data_puts_the_ground() {
         let mut app = app(true);
@@ -860,7 +860,7 @@ pub(super) mod tests {
         assert!(ray_down(&mut app, 27.1, 27.2).is_some());
     }
 
-    #[cfg(any(feature = "rapier3d", feature = "avian3d", feature = "jolt", feature = "physx"))]
+    #[cfg(any(feature = "jolt", feature = "physx"))]
     #[test]
     fn edits_rebuild_once_they_stop() {
         let mut app = app(true);
@@ -899,7 +899,7 @@ pub(super) mod tests {
         assert!((hit.point.y - 25.0).abs() < 1e-3, "the new ground: {}", hit.point.y);
     }
 
-    #[cfg(any(feature = "rapier3d", feature = "avian3d", feature = "jolt", feature = "physx"))]
+    #[cfg(any(feature = "jolt", feature = "physx"))]
     #[test]
     fn dynamic_collision_follows_the_target() {
         let mut app = app(true);
@@ -940,8 +940,8 @@ pub(super) mod tests {
     }
 
     /// How long a 1024×1024 region's collider takes: sampling the vertices, then the physics
-    /// engine's build. `cargo test -p z3d_engine --features terrain,rapier3d --lib region_build_time -- --ignored --nocapture`
-    #[cfg(any(feature = "rapier3d", feature = "avian3d", feature = "jolt", feature = "physx"))]
+    /// engine's build. `cargo test -p z3d_engine --features terrain,jolt --lib region_build_time -- --ignored --nocapture`
+    #[cfg(any(feature = "jolt", feature = "physx"))]
     #[test]
     #[ignore]
     fn region_build_time() {

@@ -25,7 +25,7 @@ z3d-threejs skills say how to make each part and when it's good enough.
 
 | Phase | What it settles | Skills |
 | --- | --- | --- |
-| 1. Loop and feel | Design brief, core loop, levels, input, camera, collisions, hitstop and shake, playtests | z3d-threejs-gameplay, z3d-threejs-project, z3d-threejs-qa |
+| 1. Loop and feel | Design brief, core loop, the game's systems (each mechanic built once, in its own sandbox), levels, input, camera, collisions, hitstop and shake, playtests | z3d-threejs-gameplay, z3d-threejs-systems, z3d-threejs-project, z3d-threejs-qa |
 | 2. World and look | Art direction, models, materials, lighting, post-processing, budgets, the scorecard | z3d-threejs-render |
 | 3. Signature effects | Hits, abilities, explosions, shields, trails, screen effects | z3d-threejs-vfx |
 | 4. Interface | HUD, menus, pause, fail and win, touch controls | z3d-threejs-ui |

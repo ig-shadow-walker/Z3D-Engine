@@ -403,7 +403,10 @@ pub fn error_from_response(status: u16, text: &str, retry_after: Option<&str>) -
     }
     let code = code.unwrap_or_else(|| code_for_status(status).to_string());
     let hint = match code.as_str() {
-        "PLAN_REQUIRED" => Some("This needs a paid Zetta 3D plan: `z3d zetta billing plans` lists them (a trial code: `z3d zetta account redeem <code>`).".to_string()),
+        "PLAN_REQUIRED" => Some(super::generate::PLAN_REQUIRED_HINT.to_string()),
+        "FREE_IMAGES_USED" => Some("Free accounts have 10 pictures in all (generated, edited, composed and drawn for 3D alike). Choose a plan for unlimited pictures: `z3d zetta billing plans`, or `z3d zetta account redeem <code>` for a trial.".to_string()),
+        "IMAGE_RESOLUTION_REQUIRES_PLAN" => Some("Free accounts make pictures at 1K: leave out --resolution (or use 1K), or see `z3d zetta billing plans`.".to_string()),
+        "IMAGE_EDITING_REQUIRES_PLAN" => Some("AI texture maps need a paid plan: `z3d zetta billing plans`, or `z3d zetta account redeem <code>` for a trial.".to_string()),
         "INSUFFICIENT_CREDITS" => Some("Not enough credits: `z3d zetta account credits` shows the balance; `z3d zetta billing plans` lists plans and credit packs.".to_string()),
         "INVALID_SESSION" | "UNAUTHORIZED" => Some("Run `z3d connect zetta` to sign in again.".to_string()),
         "INVALID_API_KEY" => Some("The API key was refused (revoked or mistyped): make a new one on zetta3d.ai under Profile › API keys.".to_string()),

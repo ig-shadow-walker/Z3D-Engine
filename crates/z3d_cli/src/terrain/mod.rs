@@ -11,6 +11,7 @@
 pub mod files;
 pub mod map;
 pub mod noise;
+pub mod pack_texture;
 pub mod recipe;
 
 use std::path::{Path, PathBuf};

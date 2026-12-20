@@ -17,7 +17,7 @@
 //! orientation = "any"               # "landscape", "portrait" or "any"
 //!
 //! [physics]                         # no physics engine without it
-//! engine = "rapier"                 # "rapier" (the default), "avian", "jolt" or "physx"
+//! engine = "jolt"                   # 3D: "jolt" (the default) or "physx"; 2D: "rapier"
 //! dimensions = 3                    # 2 or 3
 //! gravity = [0.0, -9.81, 0.0]       # default: 9.81 m/s² down
 //! steps_per_second = 60
@@ -77,6 +77,11 @@ pub struct Settings {
     pub navigation: Option<toml::Table>,
     /// Terrain (see `crate::terrain`; z3d builds it in when this is there).
     pub terrain: Option<toml::Table>,
+    /// Cloth (see `crate::cloth`; z3d builds it in when this is there). The table is empty
+    /// for now: each cloth's own file says how it behaves.
+    pub cloth: Option<toml::Table>,
+    /// The wind (see `crate::cloth::Wind`).
+    pub wind: Option<toml::Table>,
     /// How z3d builds exported games (z3d reads it; the game doesn't need it).
     pub export: Option<toml::Table>,
     /// The packs the game uses (z3d reads it; each pack's plugin is in the game's src/packs.rs).
@@ -123,6 +128,15 @@ impl Settings {
         #[cfg(feature = "terrain")]
         if let Some(table) = &settings.terrain {
             crate::terrain::TerrainConfig::from_table(table).map_err(|e| format!("z3d.toml: {e}"))?;
+        }
+        #[cfg(feature = "cloth")]
+        {
+            if let Some(key) = settings.cloth.as_ref().and_then(|t| t.keys().next()) {
+                return Err(format!("z3d.toml: [cloth] has no setting named `{key}` (each cloth's own .cloth.toml says how it behaves)"));
+            }
+            if let Some(table) = &settings.wind {
+                crate::cloth::Wind::from_table(table).map_err(|e| format!("z3d.toml: {e}"))?;
+            }
         }
         Ok(settings)
     }

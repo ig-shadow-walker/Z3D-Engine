@@ -35,6 +35,9 @@
 #include <Jolt/Physics/Constraints/DistanceConstraint.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Body/BodyFilter.h>
+#include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
+#include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
+#include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 
 #include <algorithm>
 #include <cstdarg>
@@ -57,11 +60,20 @@ namespace {
 // Layers. z3d's collision layers are two 32-bit masks per collider (member of, collides
 // with). Jolt gives each body one 16-bit object layer, so each distinct (masks, moving)
 // combination gets an object layer, kept in a table the filters read.
+//
+// Cloth has kinds of its own. A cloth (a soft body) meets bodies as its masks say, but
+// queries and characters never meet it. A cloth collider (a shape following a bone) meets
+// cloth and nothing else.
+
+constexpr uint8 KIND_BODY = 0;
+constexpr uint8 KIND_CLOTH = 1;
+constexpr uint8 KIND_CLOTH_COLLIDER = 2;
 
 struct LayerInfo {
 	uint32 member;
 	uint32 collides;
 	bool moving;
+	uint8 kind;
 };
 
 constexpr BroadPhaseLayer BP_STATIC(0);
@@ -72,15 +84,15 @@ public:
 	Layers() { table.reserve(1 << 16); }
 
 	// Only changed between steps, on the thread that steps.
-	ObjectLayer Get(uint32 member, uint32 collides, bool moving) {
+	ObjectLayer Get(uint32 member, uint32 collides, bool moving, uint8 kind = KIND_BODY) {
 		for (size_t i = 0; i < table.size(); ++i) {
 			const LayerInfo &info = table[i];
-			if (info.member == member && info.collides == collides && info.moving == moving)
+			if (info.member == member && info.collides == collides && info.moving == moving && info.kind == kind)
 				return ObjectLayer(i);
 		}
 		if (table.size() >= 0xFFFF)
 			return 0;
-		table.push_back({ member, collides, moving });
+		table.push_back({ member, collides, moving, kind });
 		return ObjectLayer(table.size() - 1);
 	}
 
@@ -96,9 +108,14 @@ public:
 	bool ShouldCollide(ObjectLayer layer, BroadPhaseLayer bp) const override { return table[layer].moving || bp == BP_MOVING; }
 
 	// Object against object: each one's member mask meets the other's collides-with mask.
+	// Cloth colliders meet cloth only, whatever the masks; cloth doesn't meet cloth.
 	bool ShouldCollide(ObjectLayer a, ObjectLayer b) const override {
 		const LayerInfo &x = table[a];
 		const LayerInfo &y = table[b];
+		if (x.kind == KIND_CLOTH_COLLIDER || y.kind == KIND_CLOTH_COLLIDER)
+			return x.kind == KIND_CLOTH || y.kind == KIND_CLOTH;
+		if (x.kind == KIND_CLOTH && y.kind == KIND_CLOTH)
+			return false;
 		return (x.moving || y.moving) && (x.member & y.collides) != 0 && (y.member & x.collides) != 0;
 	}
 
@@ -396,11 +413,25 @@ ZjShape *Make(const ShapeSettings &settings, char *error, uint32 error_len) {
 class QueryLayers final : public ObjectLayerFilter {
 public:
 	QueryLayers(const Layers &layers, uint32 mask) : layers(layers), mask(mask) {}
-	bool ShouldCollide(ObjectLayer layer) const override { return (layers.Info(layer).member & mask) != 0; }
+	bool ShouldCollide(ObjectLayer layer) const override {
+		const LayerInfo &info = layers.Info(layer);
+		return info.kind == KIND_BODY && (info.member & mask) != 0;
+	}
 
 private:
 	const Layers &layers;
 	uint32 mask;
+};
+
+// What a character meets: the bodies its layer collides with, never cloth.
+class CharacterLayers final : public ObjectLayerFilter {
+public:
+	CharacterLayers(const Layers &layers, ObjectLayer mine) : layers(layers), mine(mine) {}
+	bool ShouldCollide(ObjectLayer layer) const override { return layers.Info(layer).kind == KIND_BODY && layers.ShouldCollide(mine, layer); }
+
+private:
+	const Layers &layers;
+	ObjectLayer mine;
 };
 
 class QueryBodies final : public BodyFilter {
@@ -856,6 +887,252 @@ void zj_joint_remove(ZjWorld *world, ZjJoint *joint) {
 	delete joint;
 }
 
+// --- Cloth: Jolt's soft bodies. A cloth is a body of its own in the world: stepping the world
+// moves it, and it collides with the bodies its masks say (pushing the dynamic ones) and with
+// cloth colliders. Its vertices follow joints as far as each one's `max_distance` lets it.
+
+struct ZjClothSettings {
+	// 3 per vertex: the rest pose, in the cloth's own space.
+	const float *positions;
+	// 1 per vertex: 0 holds a vertex where its joints put it.
+	const float *inv_masses;
+	// 3 per face.
+	const uint32 *faces;
+	// 16 per joint (column by column): takes a rest position into the joint's space.
+	const float *inv_binds;
+	// 4 per vertex: the joints that move it, and how much each (0 ends the list).
+	const uint32 *skin_joints;
+	const float *skin_weights;
+	// 1 per vertex: how far it may go from where its joints put it; negative for anywhere.
+	const float *max_distances;
+	// 1 per vertex, or null: how far behind its skinned place it may go; negative for anywhere.
+	const float *back_stops;
+	uint32 vertex_count;
+	uint32 face_count;
+	uint32 joint_count;
+	float position[3];
+	float rotation[4];
+	uint32 member;
+	uint32 collides;
+	uint32 iterations;
+	// Jolt's compliances (the inverse of stiffness; 0 is rigid): along edges, across quads, and
+	// for bending (negative for no bend constraints).
+	float compliance;
+	float shear_compliance;
+	float bend_compliance;
+	float lra_multiplier;
+	float back_stop_radius;
+	float linear_damping;
+	float max_velocity;
+	float friction;
+	float restitution;
+	float gravity_scale;
+	float vertex_radius;
+	// 0 none, 1 distance, 2 dihedral.
+	uint8 bend;
+	// Long range attachments: 0 none, 1 straight-line distance, 2 distance along the cloth.
+	uint8 lra;
+};
+
+static SoftBodyMotionProperties *ClothOf(Body &body) {
+	return body.IsSoftBody() ? static_cast<SoftBodyMotionProperties *>(body.GetMotionProperties()) : nullptr;
+}
+
+uint32 zj_cloth_add(ZjWorld *world, const ZjClothSettings *s, char *error, uint32 error_len) {
+	Start();
+	if (s->vertex_count == 0 || s->face_count == 0) {
+		SetError("a cloth needs vertices and faces", error, error_len);
+		return 0xFFFFFFFF;
+	}
+	Ref<SoftBodySharedSettings> shared = new SoftBodySharedSettings();
+	shared->mVertices.reserve(s->vertex_count);
+	for (uint32 i = 0; i < s->vertex_count; ++i) {
+		SoftBodySharedSettings::Vertex vertex;
+		vertex.mPosition = Float3(s->positions[3 * i], s->positions[3 * i + 1], s->positions[3 * i + 2]);
+		vertex.mInvMass = s->inv_masses[i];
+		shared->mVertices.push_back(vertex);
+	}
+	shared->mFaces.reserve(s->face_count);
+	for (uint32 i = 0; i < s->face_count; ++i) {
+		SoftBodySharedSettings::Face face(s->faces[3 * i], s->faces[3 * i + 1], s->faces[3 * i + 2]);
+		if (face.mVertex[0] >= s->vertex_count || face.mVertex[1] >= s->vertex_count || face.mVertex[2] >= s->vertex_count) {
+			SetError("a cloth face names a vertex past the last one", error, error_len);
+			return 0xFFFFFFFF;
+		}
+		if (!face.IsDegenerate())
+			shared->AddFace(face);
+	}
+	if (s->joint_count > 0) {
+		shared->mInvBindMatrices.reserve(s->joint_count);
+		for (uint32 j = 0; j < s->joint_count; ++j)
+			shared->mInvBindMatrices.push_back(SoftBodySharedSettings::InvBind(j, Mat44::sLoadFloat4x4(reinterpret_cast<const Float4 *>(s->inv_binds + 16 * j))));
+		shared->mSkinnedConstraints.reserve(s->vertex_count);
+		for (uint32 i = 0; i < s->vertex_count; ++i) {
+			float max_distance = s->max_distances[i] < 0.0f ? FLT_MAX : s->max_distances[i];
+			float back_stop = s->back_stops == nullptr || s->back_stops[i] < 0.0f ? FLT_MAX : s->back_stops[i];
+			SoftBodySharedSettings::Skinned skinned(i, max_distance, back_stop, s->back_stop_radius);
+			uint32 used = 0;
+			for (uint32 w = 0; w < 4; ++w) {
+				float weight = s->skin_weights[4 * i + w];
+				uint32 joint = s->skin_joints[4 * i + w];
+				if (weight <= 0.0f || joint >= s->joint_count)
+					continue;
+				skinned.mWeights[used++] = SoftBodySharedSettings::SkinWeight(joint, weight);
+			}
+			// A vertex no joint moves has nothing to follow.
+			if (used == 0)
+				continue;
+			skinned.NormalizeWeights();
+			shared->mSkinnedConstraints.push_back(skinned);
+		}
+	}
+	SoftBodySharedSettings::VertexAttributes attributes;
+	attributes.mCompliance = s->compliance;
+	attributes.mShearCompliance = s->shear_compliance;
+	attributes.mBendCompliance = s->bend_compliance < 0.0f ? FLT_MAX : s->bend_compliance;
+	attributes.mLRAType = s->lra == 2 ? SoftBodySharedSettings::ELRAType::GeodesicDistance
+		: s->lra == 1 ? SoftBodySharedSettings::ELRAType::EuclideanDistance : SoftBodySharedSettings::ELRAType::None;
+	attributes.mLRAMaxDistanceMultiplier = s->lra_multiplier;
+	SoftBodySharedSettings::EBendType bend = s->bend_compliance < 0.0f || s->bend == 0 ? SoftBodySharedSettings::EBendType::None
+		: s->bend == 2 ? SoftBodySharedSettings::EBendType::Dihedral : SoftBodySharedSettings::EBendType::Distance;
+	shared->CreateConstraints(&attributes, 1, bend);
+	shared->CalculateSkinnedConstraintNormals();
+	shared->Optimize();
+
+	SoftBodyCreationSettings settings(shared, RVec3(V(s->position)), Q(s->rotation), world->layers.Get(s->member, s->collides, true, KIND_CLOTH));
+	settings.mNumIterations = std::max(s->iterations, 1u);
+	settings.mLinearDamping = s->linear_damping;
+	settings.mMaxLinearVelocity = s->max_velocity;
+	settings.mFriction = s->friction;
+	settings.mRestitution = s->restitution;
+	settings.mGravityFactor = s->gravity_scale;
+	settings.mVertexRadius = s->vertex_radius;
+	// Cloth hangs from things that move by themselves (bones, a pole): it never sleeps on
+	// its own; z3d stops stepping what's far away.
+	settings.mAllowSleeping = false;
+	settings.mFacesDoubleSided = true;
+	BodyID id = world->system.GetBodyInterface().CreateAndAddSoftBody(settings, EActivation::Activate);
+	if (id.IsInvalid()) {
+		SetError("the physics world is full", error, error_len);
+		return 0xFFFFFFFF;
+	}
+	return id.GetIndexAndSequenceNumber();
+}
+
+uint32 zj_cloth_vertex_count(ZjWorld *world, uint32 id) {
+	BodyLockWrite lock(world->system.GetBodyLockInterface(), BodyID(id));
+	SoftBodyMotionProperties *cloth = lock.Succeeded() ? ClothOf(lock.GetBody()) : nullptr;
+	return cloth != nullptr ? uint32(cloth->GetVertices().size()) : 0;
+}
+
+// Where the joints are now (16 numbers each, column by column, in world space): vertices
+// follow them through the next step. `hard` puts every vertex where its joints say and stops
+// it: for the first step, and after the cloth's owner jumped somewhere else.
+void zj_cloth_skin(ZjWorld *world, uint32 id, const float *joints, uint32 joint_count, uint8 hard) {
+	BodyLockWrite lock(world->system.GetBodyLockInterface(), BodyID(id));
+	SoftBodyMotionProperties *cloth = lock.Succeeded() ? ClothOf(lock.GetBody()) : nullptr;
+	if (cloth == nullptr || cloth->GetSettings()->mInvBindMatrices.size() > joint_count)
+		return;
+	RMat44 com = lock.GetBody().GetCenterOfMassTransform();
+	Mat44 to_cloth = com.Inversed().ToMat44();
+	std::vector<Mat44> local(joint_count);
+	for (uint32 j = 0; j < joint_count; ++j)
+		local[j] = to_cloth * Mat44::sLoadFloat4x4(reinterpret_cast<const Float4 *>(joints + 16 * j));
+	cloth->SkinVertices(com, local.data(), joint_count, hard != 0, world->temp);
+}
+
+// Every vertex's place and velocity, in world space (3 numbers each). Returns how many.
+uint32 zj_cloth_read(ZjWorld *world, uint32 id, float *positions, float *velocities, uint32 capacity) {
+	BodyLockWrite lock(world->system.GetBodyLockInterface(), BodyID(id));
+	SoftBodyMotionProperties *cloth = lock.Succeeded() ? ClothOf(lock.GetBody()) : nullptr;
+	if (cloth == nullptr)
+		return 0;
+	RMat44 com = lock.GetBody().GetCenterOfMassTransform();
+	const Array<SoftBodyVertex> &vertices = cloth->GetVertices();
+	uint32 n = std::min(uint32(vertices.size()), capacity);
+	for (uint32 i = 0; i < n; ++i) {
+		if (positions != nullptr)
+			Out(Vec3(com * vertices[i].mPosition), positions + 3 * i);
+		if (velocities != nullptr)
+			Out(com.Multiply3x3(vertices[i].mVelocity), velocities + 3 * i);
+	}
+	return n;
+}
+
+// Sets every vertex's velocity (wind and other pushes are added this way), and its place too
+// when `positions` is given (which also forgets where it was: a jump, not a move).
+void zj_cloth_write(ZjWorld *world, uint32 id, const float *positions, const float *velocities, uint32 count) {
+	BodyLockWrite lock(world->system.GetBodyLockInterface(), BodyID(id));
+	SoftBodyMotionProperties *cloth = lock.Succeeded() ? ClothOf(lock.GetBody()) : nullptr;
+	if (cloth == nullptr)
+		return;
+	RMat44 com = lock.GetBody().GetCenterOfMassTransform();
+	RMat44 to_cloth = com.Inversed();
+	Array<SoftBodyVertex> &vertices = cloth->GetVertices();
+	uint32 n = std::min(uint32(vertices.size()), count);
+	for (uint32 i = 0; i < n; ++i) {
+		if (positions != nullptr) {
+			vertices[i].mPosition = Vec3(to_cloth * RVec3(V(positions + 3 * i)));
+			vertices[i].mPreviousPosition = vertices[i].mPosition;
+		}
+		if (velocities != nullptr && vertices[i].mInvMass > 0.0f)
+			vertices[i].mVelocity = com.Multiply3x3Transposed(V(velocities + 3 * i));
+	}
+}
+
+// Settings that can change while the cloth lives. `max_distance_scale` multiplies every
+// vertex's max distance (0 holds the whole cloth on its joints).
+void zj_cloth_set(ZjWorld *world, uint32 id, uint32 iterations, float linear_damping, float gravity_scale, float max_distance_scale) {
+	BodyLockWrite lock(world->system.GetBodyLockInterface(), BodyID(id));
+	SoftBodyMotionProperties *cloth = lock.Succeeded() ? ClothOf(lock.GetBody()) : nullptr;
+	if (cloth == nullptr)
+		return;
+	cloth->SetNumIterations(std::max(iterations, 1u));
+	cloth->SetLinearDamping(linear_damping);
+	cloth->SetGravityFactor(gravity_scale);
+	cloth->SetSkinnedMaxDistanceMultiplier(max_distance_scale);
+}
+
+// Stops stepping a cloth (it is too far away to be worth simulating), or starts again.
+void zj_cloth_sleep(ZjWorld *world, uint32 id, uint8 asleep) {
+	BodyInterface &bodies = world->system.GetBodyInterface();
+	if (asleep != 0)
+		bodies.DeactivateBody(BodyID(id));
+	else
+		bodies.ActivateBody(BodyID(id));
+}
+
+// Moves the whole cloth along (its owner jumped): every vertex keeps its place in the cloth.
+void zj_cloth_shift(ZjWorld *world, uint32 id, const float *by) {
+	BodyInterface &bodies = world->system.GetBodyInterface();
+	BodyID body(id);
+	bodies.SetPosition(body, bodies.GetPosition(body) + RVec3(V(by)), EActivation::Activate);
+}
+
+// A shape only cloth collides with (a capsule along an arm): a kinematic body.
+uint32 zj_cloth_collider_add(ZjWorld *world, const ZjShape *shape, const float *position, const float *rotation, float friction) {
+	BodyCreationSettings settings(shape->shape, RVec3(V(position)), Q(rotation), EMotionType::Kinematic, world->layers.Get(0, 0, true, KIND_CLOTH_COLLIDER));
+	settings.mFriction = friction;
+	settings.mAllowSleeping = false;
+	BodyID id = world->system.GetBodyInterface().CreateAndAddBody(settings, EActivation::Activate);
+	return id.IsInvalid() ? 0xFFFFFFFF : id.GetIndexAndSequenceNumber();
+}
+
+// Where a cloth collider is by the end of the next step of `dt` seconds (so the cloth feels
+// how fast it moves); `dt` 0 puts it there at once.
+void zj_cloth_collider_move(ZjWorld *world, uint32 id, const float *position, const float *rotation, float dt) {
+	BodyInterface &bodies = world->system.GetBodyInterface();
+	if (dt > 0.0f) {
+		bodies.MoveKinematic(BodyID(id), RVec3(V(position)), Q(rotation), dt);
+	} else {
+		bodies.SetPositionAndRotation(BodyID(id), RVec3(V(position)), Q(rotation), EActivation::Activate);
+		bodies.SetLinearAndAngularVelocity(BodyID(id), Vec3::sZero(), Vec3::sZero());
+	}
+}
+
+// Whether two bodies leave each other alone (a cape and the capsule of the one wearing it).
+void zj_ignore_pair(ZjWorld *world, uint32 body1, uint32 body2, uint8 ignore) { SetIgnored(world, body1, body2, ignore != 0); }
+
 // --- Characters: Jolt's CharacterVirtual, with an inner body so queries and other bodies
 // see it. Update characters between steps, one at a time.
 
@@ -925,8 +1202,8 @@ void zj_character_update(ZjWorld *world, ZjCharacter *c, float dt, const float *
 	update.mStickToFloorStepDown = -c->up * c->snap_down;
 	update.mWalkStairsStepUp = c->up * c->step_height;
 	IgnoreSingleBodyFilter itself(character.GetInnerBodyID());
-	character.ExtendedUpdate(dt, V(gravity), update, world->system.GetDefaultBroadPhaseLayerFilter(c->layer),
-		world->system.GetDefaultLayerFilter(c->layer), itself, {}, world->temp);
+	CharacterLayers meets(world->layers, c->layer);
+	character.ExtendedUpdate(dt, V(gravity), update, world->system.GetDefaultBroadPhaseLayerFilter(c->layer), meets, itself, {}, world->temp);
 	RVec3 position = character.GetPosition();
 	Vec3 moved = character.GetLinearVelocity();
 	Vec3 normal = character.GetGroundNormal();

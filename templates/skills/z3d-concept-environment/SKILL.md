@@ -29,7 +29,11 @@ With Zetta 3D connected (z3d-zetta): a few establishing pictures (say how many, 
 z3d zetta image generate -p "a goblin camp in a misty pine forest at dusk, tents and a watchtower, campfire glow, <style suffix>" --aspect-ratio 16:9 --style art/style/ref-1.png --out art/concepts
 ```
 
-Show them, pick one, and refine it with `z3d zetta image edit` (move the landmark, add a path).
+Show them, pick one, and refine it with `z3d zetta image edit` (move the landmark, add a path),
+or with the exact tools: `z3d zetta image tool select … --action remove --target "<thing>"`,
+`z3d zetta image tool reframe … --aspect-ratio 21:9` for a wider view. A painted backdrop or
+skybox: `z3d zetta image tool layers` splits it into parallax layers, and
+`z3d zetta image tool upscale … --size 4K` brings it to texture size.
 Then a top-down layout picture or a sketch of where things go.
 
 ## 3. Break it into a kit

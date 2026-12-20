@@ -26,7 +26,7 @@ good enough.
 
 | Phase | What it settles | Skills |
 | --- | --- | --- |
-| 1. Loop and feel | Design brief, core loop, levels, input, camera, physics, hitstop and shake, playtests for the loop | z3d-aaa-design, z3d-code, z3d-scenes, z3d-input, z3d-physics, z3d-testing |
+| 1. Loop and feel | Design brief, core loop, the game's systems (each mechanic built once, in its own sandbox), levels, input, camera, physics, hitstop and shake, playtests for the loop | z3d-aaa-design, z3d-systems, z3d-code, z3d-scenes, z3d-input, z3d-physics, z3d-testing |
 | 2. World and look | Art direction, models, materials, lighting, the look, budgets, the scorecard | z3d-aaa-art, z3d-render, z3d-scenes, z3d-animation |
 | 3. Signature effects | Hits, abilities, explosions, shields, trails, screen effects | z3d-aaa-vfx, z3d-particles, z3d-render |
 | 4. Interface | HUD, menus, pause, fail and win, touch controls | z3d-aaa-ui, z3d-ui, z3d-input |

@@ -22,7 +22,7 @@ import { terrainFromFiles, type TerrainData } from "./data";
 import { terrainMaterial, type TerrainMaterial } from "./material";
 import { Instancer } from "./instancer";
 import { gridGeometry, isStandard, MESH_TYPES, meshTypeSize, Offsets, pieceMeshType, pieces, place, shouldSnap, snap, type MeshType, type Piece } from "./mesher";
-import { terrainColliders, type ColliderDescLike, type ColliderOptions, type RapierLike, type WorldLike } from "./physics";
+import { TerrainCollision } from "./physics";
 import { parseSettings } from "./settings";
 import { mapTextures, noiseTexture, proceduralTextures, textureArraysFromFiles } from "./textures";
 
@@ -31,6 +31,7 @@ export { decodeControl, encodeControl, type Control } from "./control";
 export { parseSettings, locationToString, stringToLocation, type TerrainSettings, type MaterialSettings, type MeshSettings, type TextureSettings } from "./settings";
 export { parseToml } from "./toml";
 export { Instancer, type InstancerStats } from "./instancer";
+export { TerrainCollision } from "./physics";
 
 export interface TerrainOptions {
   /** What the detail follows (default: the camera as it draws). */
@@ -70,6 +71,8 @@ export class Terrain {
   private disposed = false;
   /** The scattered meshes (`[[meshes]]` and `.instances.bin`), if the terrain has any. */
   instancer: Instancer | null = null;
+  /** The ground's collision pieces (`Terrain/Collision`), once `colliders()` has made them. */
+  collision: TerrainCollision | null = null;
   private readonly info: Record<string, unknown>;
 
   private constructor(
@@ -92,6 +95,10 @@ export class Terrain {
     (options.parent ?? game.scene).add(this.object);
     game.beforeDraw((camera) => {
       if (!this.disposed) this.follow(camera);
+    });
+    // "dynamic" collision follows the target as the game runs.
+    game.each(() => {
+      if (!this.disposed && this.collision) this.collision.update(this.collisionTarget());
     });
   }
 
@@ -193,6 +200,7 @@ export class Terrain {
     this.build();
     // The scattered meshes appear when their files have loaded again.
     void this.instancer?.load();
+    this.collision?.update(this.collisionTarget(), true);
   }
 
   /** Moves the clipmap to follow its target (z3d calls this before every picture). */
@@ -257,12 +265,25 @@ export class Terrain {
     return this.data.textureId(x, z);
   }
 
+  // Where "dynamic" collision gathers: the target (else the game's camera), in the terrain's own space.
+  private collisionTarget(): THREE.Vector3 {
+    const at = (this.target ?? this.game.camera).getWorldPosition(new THREE.Vector3());
+    return this.object.worldToLocal(at);
+  }
+
   /**
-   * Rapier colliders for the ground, one per region (see physics.ts):
-   * `terrain.colliders(RAPIER, world)`. The game adds Rapier itself.
+   * Makes the ground collide in z3d's physics (src/z3d/physics): static heightfield colliders
+   * under `Terrain/Collision`, as terrain.toml's `[collision]` says and as Z3D's engine makes
+   * them (see physics.ts). Call it once, with or before `Physics.create`; `refresh()` rebuilds
+   * them after the data changes. Returns the pieces' parent.
    */
-  colliders<D extends ColliderDescLike<D>, C>(rapier: RapierLike<D>, world: WorldLike<D, C>, options?: ColliderOptions): Map<string, C> {
-    return terrainColliders(this.data, rapier, world, options);
+  colliders(): THREE.Group {
+    if (!this.collision) {
+      this.collision = new TerrainCollision(this.data, this.object);
+      this.object.add(this.collision.object);
+    }
+    this.collision.update(this.collisionTarget(), true);
+    return this.collision.object;
   }
 
   /** Takes the terrain out of the scene and frees its GPU memory. */
@@ -270,6 +291,7 @@ export class Terrain {
     if (this.disposed) return;
     this.disposed = true;
     this.clear();
+    this.collision?.clear();
     this.object.removeFromParent();
     if (this.ownsTextures) {
       this.groundTextures.albedo.dispose();

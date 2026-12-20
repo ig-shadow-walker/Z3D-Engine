@@ -31,7 +31,11 @@ zip = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 lzma-rust2 = { workspace = true }
-image = { workspace = true }
+# The import's FBX reading needs JPEG (packing roughness and metalness) and turns TGA, BMP and
+# TIFF textures into PNG.
+image = { workspace = true, features = ["jpeg", "tga", "bmp", "tiff"] }
+# FBX models, turned into GLB as they're imported (MIT; the C library is built in).
+ufbx = "0.11.8"
 # Reads and writes pipeline recipes (`z3d zetta pipeline create|draft|get`), which are YAML as the
 # zetta CLI writes them. A maintained fork of serde_yaml.
 serde_norway = "0.9"

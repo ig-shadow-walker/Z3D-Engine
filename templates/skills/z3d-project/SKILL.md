@@ -52,7 +52,7 @@ height = 720
 orientation = "landscape"
 
 [physics]                         # z3d-physics
-engine = "rapier"
+engine = "jolt"
 dimensions = 3
 
 [render]                          # z3d-render

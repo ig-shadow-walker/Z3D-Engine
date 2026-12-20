@@ -93,6 +93,7 @@ impl Plugin for VfxPlugin {
         embedded_asset!(app, "pool.wesl");
         embedded_asset!(app, "shape_fallback.wesl");
         bevy::shader::load_shader_library!(app, "fx.wesl");
+        bevy::shader::load_shader_library!(app, "lit.wesl");
         app.add_plugins((MaterialPlugin::<render::PoolMaterial>::default(), MaterialPlugin::<shapes::ShapeMaterial>::default()))
             .init_resource::<FxShapes>()
             .init_resource::<FxTextures>()

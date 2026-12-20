@@ -1,6 +1,6 @@
 ---
 name: z3d-physics
-description: Physics in z3d games - z3d.toml's [physics] (Avian, Rapier, Jolt or PhysX, 2D or 3D), rigid bodies, colliders, sensors and trigger zones, collision layers, joints (hinges, sliders, ropes), the character controller, ray and shape casts, collision messages, and z3d physics to look into and push a running game. Use for anything that falls, bounces, collides, gets pushed, jumps, walks into walls or is hit by a ray.
+description: Physics in z3d games - z3d.toml's [physics] (Jolt or PhysX in 3D, Rapier in 2D), rigid bodies, colliders, sensors and trigger zones, collision layers, joints (hinges, sliders, ropes), the character controller, ray and shape casts, collision messages, and z3d physics to look into and push a running game. Use for anything that falls, bounces, collides, gets pushed, jumps, walks into walls or is hit by a ray.
 ---
 
 # Physics
@@ -36,9 +36,10 @@ casts rays and reacts to collisions.
   each step z3d writes `LinearVelocity` and `AngularVelocity` back; write them to set a body moving.
 - Units are metres, kilograms and seconds. A 2D game in pixels sets `length_unit = 100.0`
   (100 pixels a metre): the default gravity and the engine's tolerances scale with it.
-- Engines: `rapier` (the default, 2D or 3D), `avian` (2D or 3D), `jolt` and `physx` (3D only,
-  built from C++ source the first build downloads; `z3d setup jolt` fetches it ahead).
-  Switching engines is one line in z3d.toml.
+- Engines: 3D games use `jolt` (the default) or `physx`, both built from C++ source the first
+  build downloads (`z3d setup jolt` fetches it ahead). 2D games (`dimensions = 2`) use
+  `rapier`. With `engine` left out a game gets the default for its dimensions. Switching
+  between Jolt and PhysX is one line in z3d.toml.
 - PhysX on a graphics card: `gpu = "auto"` under `[physics]` (with `engine = "physx"`) simulates
   the bodies on an NVIDIA card when the PC has one, and on the CPU everywhere else: Windows
   PCs only, never Mac, Linux, phones, or AMD and Intel graphics. `"off"` is the default; `"on"`
@@ -46,18 +47,13 @@ casts rays and reacts to collisions.
   numbers of moving bodies on NVIDIA PCs: on one test PC, piles of 4,000 and 8,000 boxes took
   9 and 13 ms a frame on the card where that PC's 4-thread CPU took 59 and 612; with 2,000
   boxes or fewer the CPU was faster. Every other game leaves it off, and games for every
-  platform pick `jolt` or `rapier`. `z3d physics` says which it runs on ("Runs on the graphics
+  platform pick `jolt`. `z3d physics` says which it runs on ("Runs on the graphics
   card" or "Runs on the CPU"); `Z3D_PHYSICS_GPU=off` (or `auto`) overrides it for one run.
   Exports for Windows take NVIDIA's `PhysXGpu_64.dll` along, next to the game.
 - Speed with many bodies (boxes tumbling onto a pile, physics time per frame on an M4 Pro;
-  `benchmarks/big-scenes` in the engine): 1,000 boxes: Jolt 0.9 ms, Rapier 1.1, PhysX 1.8,
-  Avian 3.9. 4,000: Rapier 2.9, Jolt 4.3, PhysX 4.5, Avian 10.6. 10,000: Rapier 7.4, Jolt 11.8,
-  PhysX 11.9, Avian 23. Once a pile settles, Rapier's and Jolt's bodies sleep and cost almost
-  nothing; Avian's rarely do (it sleeps a whole touching group at once), so a settled Avian
-  pile keeps its cost. For hundreds of bodies any engine does; for thousands pick `rapier` or
-  `jolt`. Avian's substeps (its own SubstepCount resource, reached through
-  z3d_engine::physics::avian3d; 6 by default) trade stability for speed: 1 substep took
-  4,000 boxes from 11 to 6 ms.
+  `benchmarks/big-scenes` in the engine): 1,000 boxes: Jolt 0.9 ms, PhysX 1.8. 4,000: Jolt
+  4.3, PhysX 4.5. 10,000: Jolt 11.8, PhysX 11.9. Once a pile settles, Jolt's bodies sleep and
+  cost almost nothing.
 - A `CharacterController` stops short of what it walks into, so the physics engine has no
   contact for it; z3d counts what's within 2 cm of its collider as touching, so
   `z3d physics touching Player` and `expect_touching = ["Player", "Wall"]` work for characters.
@@ -225,4 +221,6 @@ casts rays and reacts to collisions.
 - Rays, casts and overlaps skip sensors unless asked (`PhysicsFilter.include_sensors`, `--sensors`).
 - A playtest's `gravity` step stays after the playtest ends; the next playtest resets it,
   `z3d reload` doesn't.
-- Jolt and PhysX games: the first build downloads and compiles C++ for several minutes.
+- 3D games: the first build downloads Jolt's (or PhysX's) source and compiles it for several
+  minutes, once.
+- `z3d build --target web` doesn't build Jolt or PhysX (see z3d-export).

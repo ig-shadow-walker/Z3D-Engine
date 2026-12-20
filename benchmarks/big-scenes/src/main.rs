@@ -22,9 +22,8 @@
 //! The physics scene reads `BENCH_BODIES` (default 4000) and reports `physics_ms` (the fixed
 //! steps' time each frame) and `fell_through` (boxes below the floor at the end: a check that
 //! the engine kept the pile together) and `mean_speed` (the boxes' average speed at the end,
-//! in m/s: near 0 once the pile rests; a pile that jitters stays higher). With Avian,
-//! `BENCH_SUBSTEPS` sets its substeps per step (Avian's default is 6). The physics engine is the build's (cargo feature
-//! `avian`, `rapier`, `jolt` or `physx`).
+//! in m/s: near 0 once the pile rests; a pile that jitters stays higher). The physics engine
+//! is the build's (cargo feature `jolt` or `physx`).
 //!
 //! The lights scene also reads `BENCH_POINT_LIGHTS` (default 64), `BENCH_SPOT_LIGHTS` (8) and
 //! `BENCH_LIGHT_SHADOWS` (1, or 0 for none); `BENCH_SHADOW_LIGHTS` sets z3d's
@@ -99,15 +98,7 @@ impl Scene {
 const CITY_BUILDINGS: usize = 10_000;
 
 /// The physics engine this build has (its cargo feature).
-const PHYSICS: &str = if cfg!(feature = "jolt") {
-    "jolt"
-} else if cfg!(feature = "physx") {
-    "physx"
-} else if cfg!(feature = "rapier") {
-    "rapier"
-} else {
-    "avian"
-};
+const PHYSICS: &str = if cfg!(feature = "physx") { "physx" } else { "jolt" };
 
 fn bodies() -> usize {
     std::env::var("BENCH_BODIES").ok().and_then(|n| n.parse().ok()).unwrap_or(4_000)
@@ -218,11 +209,6 @@ fn main() {
     .add_systems(Update, (wave, turn))
     .add_systems(Last, frame_finished);
 
-    // BENCH_SUBSTEPS: Avian's substeps per physics step (Avian's default is 6).
-    #[cfg(feature = "avian")]
-    if let Some(n) = std::env::var("BENCH_SUBSTEPS").ok().and_then(|n| n.parse().ok()) {
-        app.insert_resource(z3d_engine::physics::avian3d::prelude::SubstepCount(n));
-    }
     let render_started = Arc::new(Mutex::new(None::<Instant>));
     let start = render_started.clone();
     app.sub_app_mut(RenderApp)
@@ -459,7 +445,6 @@ fn frame_finished(
     animators: Query<&AnimatorStatus>,
     lights: Query<(Option<&PointLight>, Option<&SpotLight>)>,
     bodies: Query<(&GlobalTransform, &LinearVelocity), With<RigidBody>>,
-    #[cfg(feature = "avian")] sleeping: Query<Has<z3d_engine::physics::avian3d::prelude::Sleeping>, With<RigidBody>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let now = Instant::now();
@@ -494,11 +479,6 @@ fn frame_finished(
             }
             if bench.frame_times.len() >= bench.measure {
                 let visible = meshes.iter().filter(|v| v.get()).count();
-                #[cfg(feature = "avian")]
-                if std::env::var_os("BENCH_SLEEPING").is_some() {
-                    let asleep = sleeping.iter().filter(|s| *s).count();
-                    eprintln!("avian: {asleep} of {} bodies asleep", sleeping.iter().count());
-                }
                 // Point and spot lights casting shadows (after z3d's shadow budget).
                 let (mut points, mut spots) = (0, 0);
                 for (point, spot) in &lights {

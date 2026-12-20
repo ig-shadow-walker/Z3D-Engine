@@ -9,21 +9,16 @@ publish.workspace = true
 # One physics engine per game, picked in z3d.toml; z3d turns on the matching feature of
 # z3d_engine, which turns on one of these. Only that engine is built into the game.
 [features]
-avian3d = ["dep:avian3d"]
-avian2d = ["dep:avian2d"]
-rapier3d = ["dep:bevy_rapier3d"]
-rapier2d = ["dep:bevy_rapier2d"]
+# 3D games: Jolt (the default) or PhysX. 2D games: Rapier.
 jolt = ["dep:z3d_jolt_sys"]
 physx = ["dep:z3d_physx_sys"]
+rapier2d = ["dep:bevy_rapier2d"]
 
 [dependencies]
 # Warnings, and colliders made from meshes (collider outlines are drawn by z3d_engine).
 bevy = { workspace = true, features = ["std", "bevy_log", "bevy_mesh"] }
 # Reads the [physics] settings.
 serde = { workspace = true }
-avian3d = { version = "0.8", optional = true, default-features = false, features = ["3d", "parry-f32", "parallel", "xpbd_joints"] }
-avian2d = { version = "0.8", optional = true, default-features = false, features = ["2d", "parry-f32", "parallel", "xpbd_joints"] }
-bevy_rapier3d = { version = "0.37", optional = true, default-features = false, features = ["dim3", "parallel"] }
 bevy_rapier2d = { version = "0.37", optional = true, default-features = false, features = ["dim2", "parallel"] }
 # Jolt (3D only), through z3d's own bindings. Jolt's source is downloaded by z3d when a game
 # picks it.

@@ -1,6 +1,6 @@
 ---
 name: z3d-threejs-gameplay
-description: Designing and building a three.js game's play with z3d - the design brief, the core loop contract proved through real input, level and encounter plans, systems with game.each, movement, camera follow, collisions without a physics package (or Rapier when the person agrees), game state, failing and retrying, and game feel (hitstop, trauma shake, FOV punch, squash and stretch, flashes, rumble). Use for a first playable slice, mechanics, levels, waves, difficulty, or when the game works but doesn't feel good.
+description: Designing and building a three.js game's play with z3d - the design brief, the core loop contract proved through real input, level and encounter plans, systems with game.each, movement, camera follow, arcade collisions of your own (or z3d's physics for real simulation), game state, failing and retrying, and game feel (hitstop, trauma shake, FOV punch, squash and stretch, flashes, rumble). Use for a first playable slice, mechanics, levels, waves, difficulty, or when the game works but doesn't feel good.
 ---
 
 # Gameplay (three.js)
@@ -14,7 +14,7 @@ shapes what the player does.
 | --- | --- |
 | `references/game-feel.md` | tuning hits, jumps, pickups, dashes, explosions: hitstop, shake, FOV punch, squash, flashes, rumble, sound timing |
 | `references/genre-design.md` | designing levels, arenas, tracks, waves, puzzles or bosses, difficulty, or checking it's fun |
-| `references/physics.md` | collisions beyond spheres and boxes, or real physics (Rapier, on z3d's clock) |
+| `references/physics.md` | choosing between your own collisions and z3d's physics, and how physics fits the game |
 
 ## Design first
 
@@ -36,7 +36,10 @@ For a new game or a big change, write three short files in `design/` (or update 
 ## Build
 
 1. Split the code by owner in `src/game/`: `player.ts`, `threats.ts`, `rules.ts` (score, phase,
-   fail and retry), `camera.ts`, `feel.ts`, `hud.ts`; `main.ts` wires them in order.
+   fail and retry), `camera.ts`, `feel.ts`, `hud.ts`; `main.ts` wires them in order. Every
+   mechanic more than one place uses (an ability, health, doors, pickups) is a system: built
+   once in `src/game/systems/` with its own sandbox and playtest, then used by giving objects
+   its components (z3d-threejs-systems; `systems.md` lists them).
 2. Build in playable steps (input, state, one entity, collisions, feedback, HUD, sound),
    proving each with `z3d check` and a playtest or `z3d shot`.
 3. One representative encounter at the real camera distance before adding more content.
@@ -79,10 +82,11 @@ export function touching(a: THREE.Object3D, ra: number, b: THREE.Object3D, rb: n
 }
 ```
 
-- Arcade collisions (spheres, boxes, a floor height) need no package and repeat exactly.
-- Real simulation (stacking, rolling, vehicles, ragdolls) wants a physics engine such as
-  Rapier (`references/physics.md`): ask the person first, say the size, and step it with a
-  fixed 1/60 s from `time.delta` so playtests repeat.
+- Arcade collisions (spheres, boxes, a floor height) are your own code, download nothing and
+  repeat exactly.
+- Real simulation (stacking, rolling, slopes and steps, moving platforms, joints, ragdolls)
+  uses z3d's physics (z3d-threejs-physics; `references/physics.md` says which to pick). It adds
+  about 0.9 MB to the download.
 
 ## Failing and retrying
 

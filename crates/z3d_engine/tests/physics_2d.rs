@@ -1,6 +1,6 @@
 //! 2D physics through z3d's interface, in pixels (`length_unit = 100`), on the 2D engine
-//! the test is built with: `--features avian2d` or `--features rapier2d`.
-#![cfg(any(feature = "avian2d", feature = "rapier2d"))]
+//! the test is built with: `--features rapier2d`.
+#![cfg(feature = "rapier2d")]
 
 use std::time::Duration;
 

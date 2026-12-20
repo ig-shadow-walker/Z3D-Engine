@@ -82,11 +82,23 @@ pub struct ShapeDesc {
     /// Its shader reads the scene's depth (`z3d_engine::vfx::scene`): shown, it gives 3D cameras
     /// the depth prepass.
     pub reads_depth: bool,
+    /// Casts and receives shadows (solid shapes lit with `z3d_engine::vfx::lit`). Shadows are
+    /// drawn with Bevy's mesh vertex shader: a shape placed by a vertex shader of its own casts
+    /// its mesh's shadow, not its drawn shape's.
+    pub shadows: bool,
+    /// A transparent shape that writes depth as well (folded paper, shells of glass): what it
+    /// covers is hidden from transparent things drawn after it, at the price of hard edges
+    /// against them. Opaque shapes always write depth.
+    pub depth_write: bool,
+    /// Drawn whatever is in front of it (no depth test), from whichever faces `double_sided`
+    /// gives: a hole in the floor seen through the floor. With `depth_write` it also hides
+    /// what's drawn after it behind its surface.
+    pub depth_always: bool,
 }
 
 impl ShapeDesc {
     pub fn new(name: impl Into<String>, mesh: Mesh, shader: impl Into<String>, blend: FxBlend) -> Self {
-        ShapeDesc { name: name.into(), mesh, shader: shader.into(), vertex: None, blend, double_sided: true, texture: None, texture2: None, depth_bias: 0.0, code: None, inside: false, reads_depth: false }
+        ShapeDesc { name: name.into(), mesh, shader: shader.into(), vertex: None, blend, double_sided: true, texture: None, texture2: None, depth_bias: 0.0, code: None, inside: false, reads_depth: false, shadows: false, depth_write: false, depth_always: false }
     }
 }
 
@@ -96,6 +108,12 @@ pub struct FxShape {
     pub transform: Transform,
     /// Its shader's own numbers (`param(i)` in the shader).
     pub params: [Vec4; 16],
+    /// More of its shader's own numbers (`more(i)` in the shader), for shaders with many.
+    pub more: [Vec4; FX_MORE],
+    /// The height of the floor it stands on: added to its transform's height, and given to its
+    /// shader (`floor_height()`). An effect written for a floor at height 0 sets this to stand on
+    /// another.
+    pub floor: f32,
     /// 0..1, the shader's `fx.globals.z` (shaders multiply by it).
     pub opacity: f32,
     pub texture: Option<Handle<Image>>,
@@ -130,7 +148,7 @@ pub struct FxShapes {
 impl FxShapes {
     /// Adds a shape (hidden until shown).
     pub fn add(&mut self, desc: ShapeDesc) -> ShapeId {
-        self.shapes.push(FxShape { visible: false, transform: Transform::IDENTITY, params: [Vec4::ZERO; 16], opacity: 1.0, texture: desc.texture.clone(), texture2: desc.texture2.clone(), desc, mesh_changed: false, entity: None });
+        self.shapes.push(FxShape { visible: false, transform: Transform::IDENTITY, params: [Vec4::ZERO; 16], more: [Vec4::ZERO; FX_MORE], floor: 0.0, opacity: 1.0, texture: desc.texture.clone(), texture2: desc.texture2.clone(), desc, mesh_changed: false, entity: None });
         ShapeId(self.shapes.len() - 1)
     }
 
@@ -194,13 +212,23 @@ pub struct FxTextures {
     pub blackbody: Option<Handle<Image>>,
 }
 
-#[derive(ShaderType, Clone, Copy, Debug, Default)]
+/// How many numbers a shape has beyond its first 16 (`FxShape::more`).
+pub const FX_MORE: usize = 64;
+
+#[derive(ShaderType, Clone, Copy, Debug)]
 pub struct FxUniform {
     pub params: [Vec4; 16],
     pub globals: Vec4,
     pub sun_dir: Vec4,
     pub sun_color: Vec4,
     pub ambient: Vec4,
+    pub more: [Vec4; FX_MORE],
+}
+
+impl Default for FxUniform {
+    fn default() -> Self {
+        FxUniform { params: [Vec4::ZERO; 16], globals: Vec4::ZERO, sun_dir: Vec4::ZERO, sun_color: Vec4::ZERO, ambient: Vec4::ZERO, more: [Vec4::ZERO; FX_MORE] }
+    }
 }
 
 /// Shaders by number, for the pipeline key (handles can't be in it).
@@ -226,11 +254,13 @@ pub struct ShapeKey {
     vertex: u32,
     double_sided: bool,
     inside: bool,
+    depth_write: bool,
+    depth_always: bool,
 }
 
 impl From<&ShapeMaterial> for ShapeKey {
     fn from(m: &ShapeMaterial) -> Self {
-        ShapeKey { blend: m.blend, fragment: m.fragment, vertex: m.vertex, double_sided: m.double_sided, inside: m.inside }
+        ShapeKey { blend: m.blend, fragment: m.fragment, vertex: m.vertex, double_sided: m.double_sided, inside: m.inside, depth_write: m.depth_write, depth_always: m.depth_always }
     }
 }
 
@@ -258,6 +288,8 @@ pub struct ShapeMaterial {
     pub vertex: u32,
     pub double_sided: bool,
     pub inside: bool,
+    pub depth_write: bool,
+    pub depth_always: bool,
     pub bias: f32,
 }
 
@@ -326,6 +358,17 @@ impl Material for ShapeMaterial {
             depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);
             depth.depth_write_enabled = Some(false);
         }
+        if k.depth_always
+            && let Some(depth) = descriptor.depth_stencil.as_mut()
+        {
+            depth.depth_compare = Some(bevy::render::render_resource::CompareFunction::Always);
+        }
+        if k.depth_write
+            && !k.inside
+            && let Some(depth) = descriptor.depth_stencil.as_mut()
+        {
+            depth.depth_write_enabled = Some(true);
+        }
         // Bevy's AlphaMode::Add is premultiplied blending that needs the shader to write alpha 0;
         // added light here adds whatever alpha a shape's shader writes.
         if k.blend == FxBlend::Add
@@ -356,13 +399,15 @@ pub fn draw_shapes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<ShapeMaterial>>,
     mut entities: Query<(&mut Transform, &mut Visibility, &Mesh3d, &MeshMaterial3d<ShapeMaterial>), With<ShapeEntity>>,
+    mut made: Local<std::collections::HashMap<u64, Handle<Shader>>>,
 ) {
     let (sun_dir, sun_color) = super::render::sun(&suns);
     let ambient = super::render::ambient(ambient.as_deref());
     let globals_time = time.elapsed_secs_wrapped() % 3600.0;
     let gain = settings.brightness * super::VfxSettings::NITS_PER_UNIT;
     for (i, shape) in shapes.shapes.iter_mut().enumerate() {
-        let uniform = FxUniform { params: shape.params, globals: Vec4::new(globals_time, gain, shape.opacity, 0.0), sun_dir, sun_color, ambient };
+        let uniform = FxUniform { params: shape.params, globals: Vec4::new(globals_time, gain, shape.opacity, shape.floor), sun_dir, sun_color, ambient, more: shape.more };
+        let placed = if shape.floor == 0.0 { shape.transform } else { shape.transform.with_translation(shape.transform.translation + Vec3::Y * shape.floor) };
         let Some(entity) = shape.entity else {
             let d = &shape.desc;
             let material = ShapeMaterial {
@@ -373,28 +418,45 @@ pub fn draw_shapes(
                 texture: shape.texture.clone(),
                 texture2: shape.texture2.clone(),
                 blend: d.blend,
-                fragment: shader_number(match &d.code {
-                    Some(code) => server.add(Shader::from_wesl(code.clone(), d.shader.clone())),
-                    None => server.load(d.shader.clone()),
-                }),
-                vertex: d.vertex.as_ref().map_or(0, |v| shader_number(server.load(v.clone()))),
+                fragment: 0,
+                vertex: 0,
                 double_sided: d.double_sided,
                 inside: d.inside,
+                depth_write: d.depth_write,
+                depth_always: d.depth_always,
                 bias: d.depth_bias,
             };
-            let entity = commands
-                .spawn((
+            // A shader made in code is the vertex shader too when `vertex` names it.
+            let mut material = material;
+            // (Shapes with the same code share one shader, and so one pipeline.)
+            let fragment = match &d.code {
+                Some(code) => {
+                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                    std::hash::Hash::hash(&(d.shader.as_str(), code.as_str()), &mut hasher);
+                    made.entry(std::hash::Hasher::finish(&hasher)).or_insert_with(|| server.add(Shader::from_wesl(code.clone(), d.shader.clone()))).clone()
+                }
+                None => server.load(d.shader.clone()),
+            };
+            material.vertex = match &d.vertex {
+                Some(v) if d.code.is_some() && *v == d.shader => shader_number(fragment.clone()),
+                Some(v) => shader_number(server.load(v.clone())),
+                None => 0,
+            };
+            material.fragment = shader_number(fragment);
+            let shadows = d.shadows;
+            let mut entity = commands.spawn((
                     Name::new(d.name.clone()),
                     Mesh3d(meshes.add(d.mesh.clone())),
                     MeshMaterial3d(materials.add(material)),
-                    shape.transform,
+                    placed,
                     if shape.visible { Visibility::Visible } else { Visibility::Hidden },
                     NoFrustumCulling,
-                    NotShadowCaster,
-                    NotShadowReceiver,
                     ShapeEntity(i),
-                ))
-                .id();
+                ));
+            if !shadows {
+                entity.insert((NotShadowCaster, NotShadowReceiver));
+            }
+            let entity = entity.id();
             shape.entity = Some(entity);
             shape.mesh_changed = false;
             continue;
@@ -407,8 +469,8 @@ pub fn draw_shapes(
         if !shape.visible {
             continue;
         }
-        if *transform != shape.transform {
-            *transform = shape.transform;
+        if *transform != placed {
+            *transform = placed;
         }
         if shape.mesh_changed {
             shape.mesh_changed = false;

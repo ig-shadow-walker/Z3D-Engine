@@ -14,13 +14,27 @@ game's own folders before changing it.
 |---|---|
 | `packs/terrain/textures/rock023_alb_ht.png`, `rock023_nrm_rgh.png` | cliff rock (ambientCG Rock023, CC0) |
 | `packs/terrain/textures/ground037_alb_ht.png`, `ground037_nrm_rgh.png` | grass (ambientCG Ground037, CC0) |
+| `packs/terrain/textures/grass_ground_*` | dry grass, olive and straw (Poly Haven grass_ground, CC0) |
+| `packs/terrain/textures/ground103_*` | dirt, light earth for paths and bare ground (ambientCG Ground103, CC0) |
+| `packs/terrain/textures/ground036_*` | mud, grey and wet (ambientCG Ground036, CC0) |
+| `packs/terrain/textures/ground080_*` | sand, rippled beach sand (ambientCG Ground080, CC0) |
+| `packs/terrain/textures/gravel022_*` | gravel and pebbles (ambientCG Gravel022, CC0) |
+| `packs/terrain/textures/ground023_*` | forest floor, leaves and twigs (ambientCG Ground023, CC0) |
+| `packs/terrain/textures/snow010a_*` | snow, clean and lumpy (ambientCG Snow010A, CC0) |
+| `packs/terrain/textures/rock061_*` | warm brown layered rock (ambientCG Rock061, CC0) |
 | `packs/terrain/models/RockA.glb`, `RockB.glb`, `RockC.glb` | rocks, 5-15 m tall as modelled (Terrain3D's demo) |
 | `packs/terrain/models/Tunnel.glb` | a curved cave passage, 520 × 30 × 250 m as modelled |
+| `packs/terrain/models/StoneA.glb` to `StoneD.glb` | scanned stones 1.2-2.2 m across, own textures (Poly Haven, CC0) |
+| `packs/terrain/models/Pebble.glb` | a scanned 30 cm stone, own textures (Poly Haven, CC0) |
 | `packs/terrain/brushes/*.png` | Terrain3D's 35 brushes (for Z3D's live sculpting; kept for a game's own tools) |
 | `packs/terrain/demo/` | the demo landscape: terrain.toml, recipe.toml and 2 × 2 regions of 256 |
 
 Textures are 1024² and packed the Terrain3D way: albedo with height in alpha (`_alb_ht`), normal
-(OpenGL) with roughness in alpha (`_nrm_rgh`).
+(OpenGL) with roughness in alpha (`_nrm_rgh`). Ten ground types to paint with: grass and dry
+grass, dirt, mud, sand, gravel, forest floor, snow, and two rocks (grey Rock023 for cliffs,
+warm Rock061). A texture of your own from any PBR set: `z3d terrain pack-texture` (the z3d-terrain skill
+has it; every texture in one terrain must be the same size). Scattered gravel: the stones in `[[meshes]]`
+(`scene = "packs/terrain/models/Pebble.glb"`, with their own textures, so no `[meshes.material]`).
 On a model's own material, z3d's `setMaps` reads them: `normalMap: ".../rock023_nrm_rgh.png"`
 and `roughnessMap: ".../rock023_nrm_rgh.png#roughness=a"` (as `packRockMaterial()` does).
 

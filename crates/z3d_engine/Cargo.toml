@@ -17,16 +17,16 @@ agent = ["bevy/bevy_remote", "dep:serde_json", "dep:skrifa"]
 dev = ["live_reload", "agent"]
 # The physics engine, one per game. z3d turns on the one z3d.toml's [physics] picks (it
 # keeps this game's Cargo.toml in step), so only that engine is built into the game.
-avian3d = ["z3d_physics/avian3d"]
-avian2d = ["z3d_physics/avian2d"]
-rapier3d = ["z3d_physics/rapier3d"]
-rapier2d = ["z3d_physics/rapier2d"]
+# 3D games: Jolt (the default) or PhysX. 2D games: Rapier.
 jolt = ["z3d_physics/jolt"]
 physx = ["z3d_physics/physx"]
+rapier2d = ["z3d_physics/rapier2d"]
 # 3D drawing: lit 3D materials, 3D lights and shadows, glTF models (placed with Bevy's
 # WorldAssetRoot), the toon look. z3d turns it
 # on unless z3d.toml's [render] says `3d = false` (2D games), which makes those games smaller.
-3d = ["bevy/3d_bevy_render", "bevy/bevy_world_serialization"]
+# Characters dressed on Zetta 3D have their garments' cloth run by Zetta's own solver (src/outfit)
+# in every 3D game, as soon as one is spawned: its outfit comes inside its GLB.
+3d = ["bevy/3d_bevy_render", "bevy/bevy_world_serialization", "dep:serde_json"]
 # Effect systems for big visual effects (src/vfx): the effect particle pool, effect lights, the
 # camera's flash. Packs with such effects turn it on for the games that take them.
 vfx = ["3d"]
@@ -44,6 +44,9 @@ navigation = ["dep:z3d_recast_sys"]
 # z3d turns it on when z3d.toml has a [terrain] table. It reads PNGs (the `image` crate the
 # workspace already has) and writes terrain.toml (toml's writer).
 terrain = ["3d", "dep:image", "toml/display"]
+# Cloth (src/cloth): meshes that hang, swing and blow about, simulated by the physics engine.
+# z3d turns it on when z3d.toml has a [cloth] table.
+cloth = ["3d"]
 # Timings of every system and drawing pass, written to trace-<process id>.json when the game
 # ends (open it in https://ui.perfetto.dev). For finding what makes a game slow; tracing
 # itself costs time, so leave it off in exported games.
@@ -67,6 +70,9 @@ bevy = { workspace = true, features = [
   # Drawing: 2D, UI and its widgets, anti-aliasing and tonemapping (3D is the `3d` feature).
   "2d_bevy_render", "ui_bevy_render", "bevy_ui_widgets", "bevy_input_focus",
   "bevy_anti_alias", "smaa_luts", "tonemapping_luts", "zstd_rust",
+  # JPEG textures: models from Zetta 3D (and most other tools' GLBs) carry them, and a model
+  # with one fails to load without this.
+  "jpeg",
 ] }
 # Bevy's text layout, for finding characters no font covers (src/text.rs).
 parley = { version = "0.11", default-features = false }

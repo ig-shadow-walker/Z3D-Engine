@@ -164,7 +164,7 @@ pub(crate) struct AnimatorRun {
     timings: HashMap<String, ClipTiming>,
     last: Vec<LayerPose>,
     pub(crate) rig: Rig,
-    /// Handles kept so files stay loaded while it sets up.
+    /// Handles kept so its files stay loaded while it sets up and while it runs.
     loading: Vec<UntypedHandle>,
 }
 
@@ -241,6 +241,22 @@ fn start_animators(
 /// Sets animators up once their files have loaded: the model's clips in a blend graph, or the
 /// sprite sheet's frames.
 fn prepare_animators(world: &mut World) {
+    // A model that was spawned again (its scene file was reloaded) has a new animation
+    // player: its animator is set up again, or it would go on running with nothing to pose.
+    #[cfg(feature = "3d")]
+    {
+        let mut runs = world.query::<(Entity, &AnimatorRun)>();
+        let stale: Vec<Entity> = runs.iter(world).filter(|(_, run)| matches!(&run.rig, Rig::Model(rig) if world.get_entity(rig.player).is_err())).map(|(entity, _)| entity).collect();
+        for entity in stale {
+            if let Some(mut run) = world.get_mut::<AnimatorRun>(entity) {
+                run.machine = None;
+                run.rig = Rig::None;
+            }
+            if let Some(mut status) = world.get_mut::<AnimatorStatus>(entity) {
+                status.ready = false;
+            }
+        }
+    }
     let mut pending = world.query_filtered::<Entity, With<AnimatorRun>>();
     let waiting: Vec<Entity> = pending
         .iter(world)
@@ -326,7 +342,9 @@ fn prepare(world: &mut World, entity: Entity) -> Result<(), String> {
     run.machine = Some(machine);
     run.timings = timings;
     run.rig = rig;
-    run.loading.clear();
+    // `loading` is kept: let go of, the model's file would be unloaded, and the next load of it
+    // (the scene loading again) would read it again and spawn its look over, with a new
+    // animation player, so the animator would start over from its first state.
     let mut status = world.get_mut::<AnimatorStatus>(entity).unwrap();
     status.ready = true;
     status.warnings = unknown;

@@ -62,6 +62,8 @@ function plain(value: unknown, depth = 0): unknown {
   if (depth > 6 || typeof value === "function" || value === undefined) return undefined;
   if (value instanceof THREE.Color) return "#" + value.getHexString();
   if (value instanceof THREE.Object3D) return value.name || `object ${value.id}`;
+  // A long list of numbers (a collider's points, a heightfield's heights) as what it is and its length.
+  if (ArrayBuffer.isView(value)) return `${value.constructor.name}(${(value as unknown as ArrayLike<number>).length})`;
   if (Array.isArray(value)) return value.map((v) => plain(v, depth + 1));
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
@@ -98,7 +100,8 @@ function builtIn(object: THREE.Object3D): Record<string, unknown> {
   return own;
 }
 
-function addressOf(object: THREE.Object3D, root: THREE.Object3D): string {
+// An object's address under `root` (the scene): `Arena/Player`.
+export function addressOf(object: THREE.Object3D, root: THREE.Object3D): string {
   const parts: string[] = [];
   let at: THREE.Object3D | null = object;
   while (at && at !== root) {

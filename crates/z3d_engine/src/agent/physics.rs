@@ -104,7 +104,7 @@ fn settings(world: &World) -> Result<PhysicsSettings, BrpError> {
     world.get_resource::<PhysicsSettings>().cloned().ok_or_else(|| {
         BrpError::internal(match z3d_physics::COMPILED {
             Some(_) => "physics is off in this game: z3d.toml has no [physics]",
-            None => "this game has no physics engine: add [physics] to z3d.toml (engine = \"avian\", \"rapier\" or \"jolt\")",
+            None => "this game has no physics engine: add [physics] to z3d.toml (a 3D game gets Jolt, a 2D game Rapier)",
         })
     })
 }

@@ -8,7 +8,8 @@ Each recipe is: price with `--dry-run`, ask, then run with `--max-credits` at th
 
 | Model | Use it for | Faces |
 | --- | --- | --- |
-| v3.1-20260211 (H3.1, default) | hero props, detailed characters, anything shown close up | up to 1,500,000; 2,000,000 with `--geometry-quality detailed` |
+| v3.5-20261108 (H3.5, default) | hero props, detailed characters, anything shown close up; triangles only | 20,000–2,000,000; up to 5,000,000 with `--geometry-quality detailed` |
+| v3.1-20260211 (H3.1) | H quality with quads or smart low-poly | up to 1,500,000; 2,000,000 with `--geometry-quality detailed` |
 | v3.0-20250812 (H3.0) | the previous H model, for matching older assets | up to 1,000,000; 2,000,000 detailed |
 | P1-20260311 (P1) | low-poly props and mobile or web games | 50–20,000 |
 | P2-20260801 (P2) | clean game topology, native quads, characters to rig | 48–50,000 triangles, 48–25,000 quads |
@@ -18,7 +19,11 @@ Budgets that work in games: small props 500–3,000 faces, large props 3,000–1
 a game, give `--faces`, use the P series, or reduce later with `retopo`.
 
 H only: `--geometry-quality`, `--smart-low-poly`, `--parts`, `--compress`. `--quad` works on
-H and P2 (not P1); H quads come back as FBX (convert before importing, or use P2).
+H3.1, H3.0 and P2 (not H3.5 or P1); H quads come back as FBX (convert before importing, or use
+P2). H3.5 also refuses `--smart-low-poly`; for a lighter H3.5 model give `--faces` (20,000 at
+least) or `retopo` it afterwards. `--delight` strips the lighting baked into the reference from
+the textures (not with `--no-texture`). The H3.5 geometry model (v3.5-20261108) and the texture
+model (`--texture-version v3.5-20260815`) are different things.
 
 ## Low-poly props
 
@@ -28,7 +33,7 @@ z3d tripo text-to-model -p "a low-poly wooden barrel with iron hoops" --model P1
 # P2 with quads (115, the quad add-on is an assumption)
 z3d tripo text-to-model -p "a sci-fi supply crate" --model P2-20260801 --quad --faces 2000 --dry-run
 # H with smart low-poly topology for simple shapes (20 + 10)
-z3d tripo text-to-model -p "a simple stone well" --smart-low-poly --faces 3000 --dry-run
+z3d tripo text-to-model -p "a simple stone well" --model v3.1-20260211 --smart-low-poly --faces 3000 --dry-run
 # A whole kit: run the props one by one after one yes for the total
 z3d tripo task wait <id> --timeout 90s
 z3d tripo import <id> --name barrel --size 1.0 --height

@@ -20,6 +20,10 @@ use z3d_jolt_sys as zj;
 #[cfg(feature = "physx")]
 use z3d_physx_sys as zj;
 
+/// Cloth, on Jolt's soft bodies.
+#[cfg(feature = "jolt")]
+pub mod cloth;
+
 /// The engine's name, for messages.
 const ENGINE: &str = if cfg!(feature = "physx") { "PhysX" } else { "Jolt" };
 
@@ -63,6 +67,8 @@ impl Plugin for NativeBackend {
             bodies: HashMap::default(),
             by_id: HashMap::default(),
             owner_of: HashMap::default(),
+            #[cfg(feature = "jolt")]
+            cloth_ignores: Vec::new(),
             touching: HashMap::default(),
             gravity: None,
             dt: 1.0 / self.settings.steps_per_second as f32,
@@ -104,6 +110,9 @@ pub(crate) struct Native {
     by_id: HashMap<u32, Entity>,
     /// Each collider's body entity.
     owner_of: HashMap<Entity, Entity>,
+    /// Cloths and the entity whose body each passes through (its wearer).
+    #[cfg(feature = "jolt")]
+    cloth_ignores: Vec<(u32, Entity)>,
     /// Colliders touching now, each pair once (smaller entity first), with how many of
     /// Jolt's contacts make it up.
     touching: HashMap<(Entity, Entity), u32>,
@@ -535,6 +544,14 @@ impl Native {
         self.by_id.insert(id, owner);
         for &collider in &colliders {
             self.owner_of.insert(collider, owner);
+        }
+        // Cloths that pass through this entity's body (they're worn by it) pass through the
+        // new one from its first step.
+        #[cfg(feature = "jolt")]
+        for &(cloth, entity) in &self.cloth_ignores {
+            if entity == owner || colliders.contains(&entity) {
+                self.world.ignore_pair(cloth, id, true);
+            }
         }
         self.bodies.insert(owner, Body { id, colliders, motion, written: None });
         true

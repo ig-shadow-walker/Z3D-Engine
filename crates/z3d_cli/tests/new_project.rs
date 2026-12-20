@@ -44,9 +44,9 @@ fn creates_a_linked_project() {
     let game = dir.join("demo-game");
     let manifest = fs::read_to_string(game.join("Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"name = "demo-game""#), "{manifest}");
-    // The physics engine z3d.toml picks (Rapier unless told otherwise), and 3D drawing, are the
-    // engine's features.
-    assert!(manifest.contains(r#"z3d_engine = { version = "0.1.0", features = ["rapier3d", "3d"] }"#), "{manifest}");
+    // The physics engine z3d.toml picks (Jolt for a 3D game unless told otherwise), and 3D
+    // drawing, are the engine's features.
+    assert!(manifest.contains(r#"z3d_engine = { version = "0.1.0", features = ["jolt", "3d"] }"#), "{manifest}");
     assert!(!manifest.contains("{{"), "unfilled placeholder: {manifest}");
 
     assert!(game.join("src/main.rs").is_file());
@@ -54,7 +54,7 @@ fn creates_a_linked_project() {
     let settings = fs::read_to_string(game.join("z3d.toml")).unwrap();
     assert!(settings.contains(r#"start_scene = "scenes/main.bsn""#) && settings.contains(r#"display_name = "Demo Game""#), "{settings}");
     assert!(!settings.contains("{{"), "unfilled placeholder: {settings}");
-    assert!(settings.contains("[physics]") && settings.contains(r#"engine = "rapier""#), "{settings}");
+    assert!(settings.contains("[physics]") && settings.contains(r#"engine = "jolt""#), "{settings}");
     assert!(settings.contains("[render]") && settings.contains(r#"look = "realistic""#), "{settings}");
     let scene = fs::read_to_string(game.join("assets/scenes/main.bsn")).unwrap();
     assert!(scene.contains("#Cube") && scene.contains("Spin { speed: 0.8 }"), "{scene}");
@@ -94,14 +94,16 @@ fn creates_a_linked_project() {
 #[test]
 fn picks_the_physics_engine() {
     let dir = scratch_dir("physics");
-    assert!(z3d(&["new", "avian-game", "--physics", "avian"], &dir).status.success());
-    let manifest = fs::read_to_string(dir.join("avian-game/Cargo.toml")).unwrap();
-    assert!(manifest.contains(r#"features = ["avian3d", "3d"]"#), "{manifest}");
-    assert!(fs::read_to_string(dir.join("avian-game/z3d.toml")).unwrap().contains(r#"engine = "avian""#));
-
     assert!(z3d(&["new", "jolt-game", "--physics", "jolt"], &dir).status.success());
     let manifest = fs::read_to_string(dir.join("jolt-game/Cargo.toml")).unwrap();
     assert!(manifest.contains(r#"features = ["jolt", "3d"]"#), "{manifest}");
+    assert!(fs::read_to_string(dir.join("jolt-game/z3d.toml")).unwrap().contains(r#"engine = "jolt""#));
+
+    // Rapier is for 2D games, Avian is gone.
+    let rapier = z3d(&["new", "rapier-game", "--physics", "rapier"], &dir);
+    assert!(!rapier.status.success() && stderr(&rapier).contains("Rapier is for 2D games"), "{}", stderr(&rapier));
+    assert!(!dir.join("rapier-game").exists());
+    assert!(!z3d(&["new", "avian-game", "--physics", "avian"], &dir).status.success());
 
     let physx = z3d(&["new", "physx-game", "--physics", "physx"], &dir);
     assert!(physx.status.success());
@@ -121,7 +123,7 @@ fn picks_the_look() {
     let dir = scratch_dir("look");
     assert!(z3d(&["new", "toon-game", "--look", "toon"], &dir).status.success());
     assert!(fs::read_to_string(dir.join("toon-game/z3d.toml")).unwrap().contains(r#"look = "toon""#));
-    assert!(fs::read_to_string(dir.join("toon-game/Cargo.toml")).unwrap().contains(r#"features = ["rapier3d", "3d"]"#));
+    assert!(fs::read_to_string(dir.join("toon-game/Cargo.toml")).unwrap().contains(r#"features = ["jolt", "3d"]"#));
 
     // Raytracing is one setting of the realistic look: built in only when it's on, and its
     // starter scene is lit by a sun (point lights don't light raytraced scenes).
@@ -129,7 +131,7 @@ fn picks_the_look() {
     let settings = fs::read_to_string(dir.join("rt-game/z3d.toml")).unwrap();
     assert!(settings.contains("look = \"realistic\"") && settings.contains("\nraytracing = true\n"), "{settings}");
     let manifest = fs::read_to_string(dir.join("rt-game/Cargo.toml")).unwrap();
-    assert!(manifest.contains(r#"features = ["rapier3d", "3d", "raytraced"]"#), "{manifest}");
+    assert!(manifest.contains(r#"features = ["jolt", "3d", "raytraced"]"#), "{manifest}");
     let scene = fs::read_to_string(dir.join("rt-game/assets/scenes/main.bsn")).unwrap();
     assert!(scene.contains("DirectionalLight") && !scene.contains("PointLight"), "{scene}");
     // Raytracing is set apart from the look: a toon game takes it too, but the toon look
@@ -138,7 +140,7 @@ fn picks_the_look() {
     let settings = fs::read_to_string(dir.join("rt-toon/z3d.toml")).unwrap();
     assert!(settings.contains("look = \"toon\"") && settings.contains("\nraytracing = true\n"), "{settings}");
     let manifest = fs::read_to_string(dir.join("rt-toon/Cargo.toml")).unwrap();
-    assert!(manifest.contains(r#"features = ["rapier3d", "3d"]"#), "{manifest}");
+    assert!(manifest.contains(r#"features = ["jolt", "3d"]"#), "{manifest}");
     assert!(!z3d(&["new", "rt-old", "--look", "raytraced"], &dir).status.success());
     // Without it, a realistic game has the line commented out, and isn't built with it.
     let plain = fs::read_to_string(dir.join("toon-game/z3d.toml")).unwrap();

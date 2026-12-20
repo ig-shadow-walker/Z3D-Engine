@@ -112,6 +112,8 @@ fn collect_coins(
 
 1. A new behaviour: add a component with the data, write it onto entities in a scene file,
    add a system that queries it. `z3d check`, then `z3d query <Component>` and `z3d shot`.
+   A feature more than one place will use (an ability, health, doors) is a system with its own
+   module, sandbox scene and playtest: see z3d-systems.
 2. Spawn from code: give each entity a unique `Name` (and `Tags`), as above, so `z3d query <query>`,
    `z3d describe name:<Name>` and playtests find it. Entities without a name, tags or a scene
    file are invisible to queries unless `--all` is used.

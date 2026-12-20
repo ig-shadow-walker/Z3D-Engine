@@ -1,7 +1,7 @@
 //! The game's physics engine, as z3d.toml's `[physics]` picks it.
 //!
 //! Only the engine a game picks is built into it: it's a feature of `z3d_engine`
-//! (`avian3d`, `rapier2d`, ...). z3d keeps the game's Cargo.toml in step with z3d.toml
+//! (`jolt`, `physx` or `rapier2d`). z3d keeps the game's Cargo.toml in step with z3d.toml
 //! before every build, so the game also builds the same way with Cargo alone.
 
 use std::fs;
@@ -19,8 +19,9 @@ use crate::settings::Settings;
 /// `[physics]` in z3d.toml. The engine reads the same settings
 /// (`z3d_physics::PhysicsSettings`); the two must accept the same ones.
 #[derive(Deserialize, Debug, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
+#[serde(from = "RawSettings")]
 pub struct PhysicsSettings {
+    /// Left out of z3d.toml, it's Jolt for a 3D game and Rapier for a 2D one.
     pub engine: PhysicsEngine,
     pub dimensions: u8,
     pub gravity: Option<[f32; 3]>,
@@ -32,12 +33,44 @@ pub struct PhysicsSettings {
 impl Default for PhysicsSettings {
     fn default() -> Self {
         PhysicsSettings {
-            engine: PhysicsEngine::Rapier,
+            engine: PhysicsEngine::Jolt,
             dimensions: 3,
             gravity: None,
             steps_per_second: 60,
             length_unit: 1.0,
             gpu: PhysicsGpu::Off,
+        }
+    }
+}
+
+/// `[physics]` as it's written: `engine` may be left out.
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct RawSettings {
+    engine: Option<PhysicsEngine>,
+    dimensions: u8,
+    gravity: Option<[f32; 3]>,
+    steps_per_second: u32,
+    length_unit: f32,
+    gpu: PhysicsGpu,
+}
+
+impl Default for RawSettings {
+    fn default() -> Self {
+        let PhysicsSettings { dimensions, gravity, steps_per_second, length_unit, gpu, .. } = PhysicsSettings::default();
+        RawSettings { engine: None, dimensions, gravity, steps_per_second, length_unit, gpu }
+    }
+}
+
+impl From<RawSettings> for PhysicsSettings {
+    fn from(raw: RawSettings) -> Self {
+        PhysicsSettings {
+            engine: raw.engine.unwrap_or(PhysicsEngine::default_for(raw.dimensions)),
+            dimensions: raw.dimensions,
+            gravity: raw.gravity,
+            steps_per_second: raw.steps_per_second,
+            length_unit: raw.length_unit,
+            gpu: raw.gpu,
         }
     }
 }
@@ -56,57 +89,60 @@ pub enum PhysicsGpu {
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PhysicsEngine {
-    Avian,
-    Rapier,
     Jolt,
     Physx,
+    Rapier,
 }
 
 impl PhysicsEngine {
     pub fn name(self) -> &'static str {
         match self {
-            PhysicsEngine::Avian => "Avian",
-            PhysicsEngine::Rapier => "Rapier",
             PhysicsEngine::Jolt => "Jolt",
             PhysicsEngine::Physx => "PhysX",
+            PhysicsEngine::Rapier => "Rapier",
         }
     }
 
     /// The value z3d.toml uses.
     pub fn key(self) -> &'static str {
         match self {
-            PhysicsEngine::Avian => "avian",
-            PhysicsEngine::Rapier => "rapier",
             PhysicsEngine::Jolt => "jolt",
             PhysicsEngine::Physx => "physx",
+            PhysicsEngine::Rapier => "rapier",
         }
+    }
+
+    /// The engine a game gets when none is named: Jolt in 3D, Rapier in 2D.
+    pub fn default_for(dimensions: u8) -> PhysicsEngine {
+        if dimensions == 2 { PhysicsEngine::Rapier } else { PhysicsEngine::Jolt }
     }
 }
 
-/// `z3d new --physics`: an engine, or none.
+/// `z3d new --physics`: an engine, or none. Left out, a 3D game gets Jolt and a 2D game Rapier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Choice {
-    Avian,
-    Rapier,
     Jolt,
     Physx,
+    Rapier,
     None,
 }
 
 impl Choice {
-    pub fn engine(self) -> Option<PhysicsEngine> {
-        match self {
-            Choice::Avian => Some(PhysicsEngine::Avian),
-            Choice::Rapier => Some(PhysicsEngine::Rapier),
-            Choice::Jolt => Some(PhysicsEngine::Jolt),
-            Choice::Physx => Some(PhysicsEngine::Physx),
-            Choice::None => None,
+    /// The engine picked for a game with these dimensions (`None`: no physics), `choice`
+    /// left out meaning the default for them.
+    pub fn engine(choice: Option<Choice>, dimensions: u8) -> Option<PhysicsEngine> {
+        match choice {
+            None => Some(PhysicsEngine::default_for(dimensions)),
+            Some(Choice::Jolt) => Some(PhysicsEngine::Jolt),
+            Some(Choice::Physx) => Some(PhysicsEngine::Physx),
+            Some(Choice::Rapier) => Some(PhysicsEngine::Rapier),
+            Some(Choice::None) => None,
         }
     }
 }
 
 /// Every `z3d_engine` feature that picks a physics engine.
-pub const FEATURES: [&str; 6] = ["avian3d", "avian2d", "rapier3d", "rapier2d", "jolt", "physx"];
+pub const FEATURES: [&str; 3] = ["jolt", "physx", "rapier2d"];
 
 /// The `z3d_engine` feature for 3D drawing, on unless z3d.toml's [render] says `3d = false`.
 pub const THREE_D: &str = "3d";
@@ -123,6 +159,9 @@ pub const NAVIGATION: &str = "navigation";
 
 /// The `z3d_engine` feature for terrain (the Terrain3D port).
 pub const TERRAIN: &str = "terrain";
+
+/// The `z3d_engine` feature for cloth.
+pub const CLOTH: &str = "cloth";
 
 /// The `z3d_engine` features z3d.toml picks: the physics engine's, 3D drawing (unless
 /// `[render] 3d = false`), raytracing when `[render]` or one of the game's looks turns it on, and word lists for
@@ -144,13 +183,16 @@ pub fn wanted_features(settings: &Settings) -> Vec<&'static str> {
     if settings.terrain.is_some() {
         wanted.push(TERRAIN);
     }
+    if settings.cloth.is_some() {
+        wanted.push(CLOTH);
+    }
     wanted
 }
 
 /// Shown whenever a game picks PhysX.
 pub const PHYSX_NOTICE: &str = "PhysX is NVIDIA's physics engine. Its GPU features (GPU rigid bodies, cloth, soft bodies \
      and fluids) need an NVIDIA graphics card with CUDA, on Windows or Linux; everywhere else PhysX runs on the CPU only, \
-     where Jolt (engine = \"jolt\") is usually the better choice. NVIDIA supports PhysX officially on Windows and Linux \
+     where Jolt (the default, engine = \"jolt\") is usually the better choice. NVIDIA supports PhysX officially on Windows and Linux \
      only; z3d also builds its CPU part for macOS.";
 
 impl PhysicsSettings {
@@ -160,7 +202,10 @@ impl PhysicsSettings {
             return Err(format!("[physics] dimensions is {}; it's 2 or 3.", self.dimensions));
         }
         if self.dimensions == 2 && matches!(self.engine, PhysicsEngine::Jolt | PhysicsEngine::Physx) {
-            return Err(format!("[physics] {} is 3D only; 2D games use engine = \"avian\" or \"rapier\".", self.engine.name()));
+            return Err(format!("[physics] {} is 3D only; 2D games use engine = \"rapier\".", self.engine.name()));
+        }
+        if self.dimensions == 3 && self.engine == PhysicsEngine::Rapier {
+            return Err("[physics] Rapier is for 2D games (dimensions = 2); 3D games use engine = \"jolt\" or \"physx\".".into());
         }
         if !(1..=1000).contains(&self.steps_per_second) {
             return Err(format!("[physics] steps_per_second is {}; it's from 1 to 1000.", self.steps_per_second));
@@ -179,13 +224,10 @@ impl PhysicsSettings {
 
     /// The `z3d_engine` feature that builds this engine in.
     pub fn feature(&self) -> &'static str {
-        match (self.engine, self.dimensions) {
-            (PhysicsEngine::Avian, 2) => "avian2d",
-            (PhysicsEngine::Avian, _) => "avian3d",
-            (PhysicsEngine::Rapier, 2) => "rapier2d",
-            (PhysicsEngine::Rapier, _) => "rapier3d",
-            (PhysicsEngine::Jolt, _) => "jolt",
-            (PhysicsEngine::Physx, _) => "physx",
+        match self.engine {
+            PhysicsEngine::Jolt => "jolt",
+            PhysicsEngine::Physx => "physx",
+            PhysicsEngine::Rapier => "rapier2d",
         }
     }
 }
@@ -197,10 +239,10 @@ pub fn template_section(engine: Option<PhysicsEngine>, two_d: Option<f32>) -> St
         Some(engine) => {
             let mut section = format!(
                 "[physics]\n\
-                 # The physics engine: \"rapier\" (the default), \"avian\", \"jolt\" or \"physx\". Change it here to\n\
-                 # switch engines; z3d builds in only the one picked.\n\
+                 # The physics engine. 3D games: \"jolt\" (the default) or \"physx\". 2D games: \"rapier\".\n\
+                 # z3d builds in only the one picked.\n\
                  engine = \"{}\"\n\
-                 # 2 or 3. Jolt and PhysX are 3D only.\n\
+                 # 2 or 3.\n\
                  dimensions = {}\n",
                 engine.key(),
                 if two_d.is_some() { 2 } else { 3 }
@@ -373,6 +415,9 @@ pub fn sync_cargo_features(project: &Project, settings: &Settings, json: bool) -
     if wanted.contains(&TERRAIN) {
         what.push_str(", terrain");
     }
+    if wanted.contains(&CLOTH) {
+        what.push_str(", cloth");
+    }
     if json {
         emit(json!({ "event": "engine_features", "engine": settings.physics.as_ref().map(|p| p.engine.key()), "features": wanted }));
     } else {
@@ -404,7 +449,7 @@ pub fn with_features(text: &str, wanted: &[&str]) -> std::result::Result<Option<
         return Err("has no z3d_engine dependency".into());
     };
     let current: Vec<String> = features(dependency);
-    let managed = |feature: &str| FEATURES.contains(&feature) || [THREE_D, RAYTRACED, COMPLEX_SCRIPTS, NAVIGATION, TERRAIN].contains(&feature);
+    let managed = |feature: &str| FEATURES.contains(&feature) || [THREE_D, RAYTRACED, COMPLEX_SCRIPTS, NAVIGATION, TERRAIN, CLOTH].contains(&feature);
     let mut new: Vec<String> = current.iter().filter(|f| !managed(f)).cloned().collect();
     new.extend(wanted.iter().map(|f| f.to_string()));
     if new == current {
@@ -479,28 +524,28 @@ mod tests {
 
     #[test]
     fn cargo_features_follow_the_physics_engine() {
-        let with_avian = with_features(MANIFEST, &["avian3d"]).unwrap().unwrap();
-        assert!(with_avian.contains("z3d_engine = { version = \"0.1.0\", features = [\"avian3d\"] }"), "{with_avian}");
-        assert!(with_avian.contains("# The engine."), "comments stay");
-        assert_eq!(with_features(&with_avian, &["avian3d"]).unwrap(), None, "already right");
-        let switched = with_features(&with_avian, &["rapier2d"]).unwrap().unwrap();
-        assert!(switched.contains("features = [\"rapier2d\"]") && !switched.contains("avian"), "{switched}");
+        let with_jolt = with_features(MANIFEST, &["jolt"]).unwrap().unwrap();
+        assert!(with_jolt.contains("z3d_engine = { version = \"0.1.0\", features = [\"jolt\"] }"), "{with_jolt}");
+        assert!(with_jolt.contains("# The engine."), "comments stay");
+        assert_eq!(with_features(&with_jolt, &["jolt"]).unwrap(), None, "already right");
+        let switched = with_features(&with_jolt, &["rapier2d"]).unwrap().unwrap();
+        assert!(switched.contains("features = [\"rapier2d\"]") && !switched.contains("jolt"), "{switched}");
         let none = with_features(&switched, &[]).unwrap().unwrap();
         assert!(none.contains("z3d_engine = \"0.1.0\""), "{none}");
         assert_eq!(with_features(MANIFEST, &[]).unwrap(), None);
-        let own = "[dependencies]\nz3d_engine = { version = \"0.1.0\", features = [\"dev\", \"avian3d\"] }\n";
-        let kept = with_features(own, &["rapier3d"]).unwrap().unwrap();
-        assert!(kept.contains("features = [\"dev\", \"rapier3d\"]"), "the game's own features stay: {kept}");
-        let raytraced = with_features(&kept, &["rapier3d", RAYTRACED]).unwrap().unwrap();
-        assert!(raytraced.contains("features = [\"dev\", \"rapier3d\", \"raytraced\"]"), "{raytraced}");
-        let not = with_features(&raytraced, &["rapier3d"]).unwrap().unwrap();
-        assert!(not.contains("features = [\"dev\", \"rapier3d\"]"), "{not}");
-        let words = with_features(&not, &["rapier3d", COMPLEX_SCRIPTS]).unwrap().unwrap();
+        let own = "[dependencies]\nz3d_engine = { version = \"0.1.0\", features = [\"dev\", \"jolt\"] }\n";
+        let kept = with_features(own, &["physx"]).unwrap().unwrap();
+        assert!(kept.contains("features = [\"dev\", \"physx\"]"), "the game's own features stay: {kept}");
+        let raytraced = with_features(&kept, &["physx", RAYTRACED]).unwrap().unwrap();
+        assert!(raytraced.contains("features = [\"dev\", \"physx\", \"raytraced\"]"), "{raytraced}");
+        let not = with_features(&raytraced, &["physx"]).unwrap().unwrap();
+        assert!(not.contains("features = [\"dev\", \"physx\"]"), "{not}");
+        let words = with_features(&not, &["physx", COMPLEX_SCRIPTS]).unwrap().unwrap();
         assert!(words.contains("\"complex_scripts\"]"), "{words}");
-        assert!(with_features(&words, &["rapier3d"]).unwrap().unwrap().contains("features = [\"dev\", \"rapier3d\"]"));
-        let terrain = with_features(&words, &["rapier3d", TERRAIN]).unwrap().unwrap();
-        assert!(terrain.contains("features = [\"dev\", \"rapier3d\", \"terrain\"]"), "{terrain}");
-        assert!(with_features(&terrain, &["rapier3d"]).unwrap().unwrap().contains("features = [\"dev\", \"rapier3d\"]"));
+        assert!(with_features(&words, &["physx"]).unwrap().unwrap().contains("features = [\"dev\", \"physx\"]"));
+        let terrain = with_features(&words, &["physx", TERRAIN]).unwrap().unwrap();
+        assert!(terrain.contains("features = [\"dev\", \"physx\", \"terrain\"]"), "{terrain}");
+        assert!(with_features(&terrain, &["physx"]).unwrap().unwrap().contains("features = [\"dev\", \"physx\"]"));
     }
 
     #[test]
@@ -519,11 +564,14 @@ mod tests {
             let settings: PhysicsSettings = toml::from_str(text).map_err(|e| e.to_string())?;
             settings.check().map(|()| settings)
         };
-        assert_eq!(read("").unwrap().feature(), "rapier3d");
-        assert_eq!(read("engine = \"avian\"\ndimensions = 2").unwrap().feature(), "avian2d");
+        assert_eq!(read("").unwrap().feature(), "jolt");
+        assert_eq!(read("dimensions = 2").unwrap().feature(), "rapier2d");
+        assert_eq!(read("engine = \"rapier\"\ndimensions = 2").unwrap().feature(), "rapier2d");
+        assert!(read("engine = \"rapier\"").unwrap_err().contains("Rapier is for 2D games"));
         assert!(read("engine = \"jolt\"\ndimensions = 2").unwrap_err().contains("3D only"));
-        assert_eq!(read("engine = \"jolt\"").unwrap().feature(), "jolt");
+        assert_eq!(read("engine = \"physx\"").unwrap().feature(), "physx");
         assert!(read("dimensions = 1").unwrap_err().contains("2 or 3"));
-        assert!(read("engine = \"bullet\"").unwrap_err().contains("avian"));
+        assert!(read("engine = \"bullet\"").unwrap_err().contains("jolt"));
+        assert!(read("engine = \"avian\"").is_err());
     }
 }

@@ -18,7 +18,10 @@ import { Terrain, type TerrainOptions } from "../../z3d/terrain";
 export const PACK = "packs/terrain";
 
 /** The pack's models (public/packs/terrain/models/<name>.glb). */
-export type PackModel = "RockA" | "RockB" | "RockC" | "Tunnel";
+export type PackModel = "RockA" | "RockB" | "RockC" | "Tunnel" | PackStone;
+/** The scanned stones (Poly Haven, CC0), with their own textures: StoneA-D 1.2-2.2 m across, Pebble 0.3 m. */
+export type PackStone = "StoneA" | "StoneB" | "StoneC" | "StoneD" | "Pebble";
+const STONES: readonly string[] = ["StoneA", "StoneB", "StoneC", "StoneD", "Pebble"];
 
 interface Rock {
   model: PackModel;
@@ -61,7 +64,7 @@ const FOG = { color: new THREE.Color().setRGB(0.62, 0.72, 0.85, THREE.SRGBColorS
 const CAMERA = { from: new THREE.Vector3(0, 52, -140), at: new THREE.Vector3(20, 22, 0) };
 
 const loader = new GLTFLoader();
-const models = new Map<PackModel, Promise<THREE.BufferGeometry>>();
+const models = new Map<PackModel, Promise<{ geometry: THREE.BufferGeometry; material: THREE.Material }>>();
 let rockMaterial: THREE.MeshStandardNodeMaterial | null = null;
 
 /**
@@ -93,23 +96,30 @@ function tunnelMaterial(): THREE.MeshStandardNodeMaterial {
 }
 
 /**
- * One of the pack's models (RockA, RockB, RockC or Tunnel) as a mesh with the pack's cliff
- * texture, named after it. The tunnel is 520 × 30 × 250 m as modelled; the demo scales it to 0.3.
+ * One of the pack's models as a mesh, named after it. RockA-C and the tunnel get the pack's cliff
+ * texture (the tunnel is 520 × 30 × 250 m as modelled; the demo scales it to 0.3); the stones keep
+ * their own scanned textures.
  */
 export async function loadPackModel(name: PackModel): Promise<THREE.Mesh> {
-  let geometry = models.get(name);
-  if (!geometry) {
-    geometry = loader.loadAsync(`${PACK}/models/${name}.glb`).then((gltf) => {
-      let found: THREE.BufferGeometry | null = null;
+  let model = models.get(name);
+  if (!model) {
+    model = loader.loadAsync(`${PACK}/models/${name}.glb`).then((gltf) => {
+      let found: THREE.Mesh | null = null;
       gltf.scene.traverse((o) => {
-        if (!found && (o as THREE.Mesh).isMesh) found = (o as THREE.Mesh).geometry;
+        if (!found && (o as THREE.Mesh).isMesh) found = o as THREE.Mesh;
       });
       if (!found) throw new Error(`${PACK}/models/${name}.glb has no mesh`);
-      return found;
+      const mesh: THREE.Mesh = found;
+      // Stones keep the file's scale (the node's), baked into the geometry.
+      const geometry = mesh.geometry.clone().applyMatrix4(new THREE.Matrix4().makeScale(mesh.scale.x, mesh.scale.y, mesh.scale.z));
+      const own = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+      const material = STONES.includes(name) ? own : name === "Tunnel" ? tunnelMaterial() : packRockMaterial();
+      return { geometry, material };
     });
-    models.set(name, geometry);
+    models.set(name, model);
   }
-  const mesh = new THREE.Mesh(await geometry, name === "Tunnel" ? tunnelMaterial() : packRockMaterial());
+  const { geometry, material } = await model;
+  const mesh = new THREE.Mesh(geometry, material);
   mesh.name = name;
   mesh.castShadow = true;
   mesh.receiveShadow = true;

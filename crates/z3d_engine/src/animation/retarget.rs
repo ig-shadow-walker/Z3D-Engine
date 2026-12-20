@@ -42,12 +42,19 @@ pub fn skeleton_of(gltf: &Gltf, nodes: &Assets<GltfNode>) -> Vec<SourceBone> {
 fn walk(node: &GltfNode, nodes: &Assets<GltfNode>, path: &mut Vec<Name>, parent_rotation: Quat, depth: usize, out: &mut Vec<SourceBone>) {
     path.push(Name::new(node.name.clone()));
     out.push(SourceBone { name: node.name.clone(), target: AnimationTargetId::from_names(path.iter()), rest: node.transform, parent_rotation, depth });
+    let turn = if is_placing(&node.name) { Quat::IDENTITY } else { node.transform.rotation };
     for child in &node.children {
         if let Some(child) = nodes.get(child) {
-            walk(child, nodes, path, parent_rotation * node.transform.rotation, depth + 1, out);
+            walk(child, nodes, path, parent_rotation * turn, depth + 1, out);
         }
     }
     path.pop();
+}
+
+/// Whether a node is the one `z3d zetta import` wraps a model in (`<name> (z3d import)`): it only
+/// places the model (sizes, grounds and turns it), so retargeting measures bones from below it.
+pub fn is_placing(name: &str) -> bool {
+    name.ends_with(" (z3d import)")
 }
 
 /// A bone name without its rig's prefix, case or punctuation: `mixamorig:LeftArm` → `leftarm`.

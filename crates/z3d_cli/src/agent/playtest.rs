@@ -27,7 +27,8 @@
 //! Other steps: `expect_none = "<query>"` (must match nothing), `count = n` (with `expect`:
 //! exactly n), `release = "Space"`, `set = { address = "Cube", target = "Spin.speed", value =
 //! "2.0" }` (a live change). Before the steps, the game's scenes are reloaded from their
-//! files, so each run starts from them.
+//! files, so each run starts from them. `scene = "scenes/systems/telekinesis.bsn"` (top level)
+//! plays that scene in place of the start scene.
 //!
 //! `restart = true` closes the game and starts it afresh, keeping its player data (saves,
 //! volumes, bindings): to check that what's kept between runs is.
@@ -52,6 +53,12 @@
 //!
 //! Particle steps: `expect_particles = { address = "Fire", min = 10, max = 500 }` (how many
 //! are alive; `max = 0`: none).
+//!
+//! Cloth steps: `wind = { speed = 6.0, direction = [1, 0, 0], gusts = 0.0 }` (any of the wind's
+//! values), `cloth = { address = "Hero", reset = true }` (or `hold = true` / `hold = false`),
+//! and `expect_cloth = { address = "Hero", settled = true, max_stretch = 0.1, inside_body = 0
+//! }` (any of: whether it hangs still, the most any edge may be stretched as a share, and the
+//! most vertices that may be inside its body shapes; with `moving = true`, that it isn't still).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -73,6 +80,10 @@ pub struct Playtest {
     /// The seed for the game's random numbers.
     #[serde(default)]
     pub seed: Option<u64>,
+    /// The scene to play in place of the start scene (a system's sandbox scene, such as
+    /// `scenes/systems/telekinesis.bsn`). Without it, the start scene.
+    #[serde(default)]
+    pub scene: Option<String>,
     pub steps: Vec<Step>,
 }
 
@@ -110,6 +121,9 @@ pub struct Step {
     pub anim: Option<AnimStep>,
     pub expect_state: Option<ExpectState>,
     pub expect_particles: Option<ExpectParticles>,
+    pub wind: Option<toml::Table>,
+    pub cloth: Option<ClothStep>,
+    pub expect_cloth: Option<ExpectCloth>,
     pub nav: Option<NavStep>,
     pub expect_arrived: Option<String>,
     pub expect_reachable: Option<ExpectReachable>,
@@ -158,6 +172,24 @@ pub struct ExpectParticles {
     pub address: String,
     pub min: Option<u64>,
     pub max: Option<u64>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ClothStep {
+    pub address: String,
+    pub reset: Option<bool>,
+    pub hold: Option<bool>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectCloth {
+    pub address: String,
+    pub settled: Option<bool>,
+    pub moving: Option<bool>,
+    pub max_stretch: Option<f64>,
+    pub inside_body: Option<u64>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -267,6 +299,25 @@ impl Step {
                 (None, Some(b)) => format!("at most {b}"),
                 (None, None) => "some".into(),
             })
+        } else if let Some(wind) = &self.wind {
+            format!("wind {}", wind.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", "))
+        } else if let Some(c) = &self.cloth {
+            format!("{} {}'s cloth", if c.reset == Some(true) { "reset" } else if c.hold == Some(true) { "hold" } else { "release" }, c.address)
+        } else if let Some(e) = &self.expect_cloth {
+            let mut parts = Vec::new();
+            if e.settled == Some(true) {
+                parts.push("settled".to_string());
+            }
+            if e.moving == Some(true) || e.settled == Some(false) {
+                parts.push("moving".to_string());
+            }
+            if let Some(max) = e.max_stretch {
+                parts.push(format!("stretched at most {}%", max * 100.0));
+            }
+            if let Some(max) = e.inside_body {
+                parts.push(format!("at most {max} vertices inside its body"));
+            }
+            format!("expect {}'s cloth {}", e.address, if parts.is_empty() { "running".into() } else { parts.join(", ") })
         } else if let Some(e) = &self.expect_state {
             format!("expect {} in state {}{}", e.address, e.state, e.layer.as_ref().map(|l| format!(" ({l})")).unwrap_or_default())
         } else {
@@ -295,6 +346,9 @@ impl Step {
             self.anim.is_some(),
             self.expect_state.is_some(),
             self.expect_particles.is_some(),
+            self.wind.is_some(),
+            self.cloth.is_some(),
+            self.expect_cloth.is_some(),
             self.nav.is_some(),
             self.expect_arrived.is_some(),
             self.expect_reachable.is_some(),
@@ -315,7 +369,7 @@ impl Playtest {
         for (index, step) in playtest.steps.iter().enumerate() {
             if step.actions() != 1 {
                 return Err(format!(
-                    "{}: step {} needs exactly one of wait, seconds, press, release, expect, expect_none, set, shot, push, gravity, expect_touching, expect_not_touching, stick, expect_sound, save, load, anim, expect_state, expect_particles, nav, expect_arrived, expect_reachable, expect_light, click or restart = true",
+                    "{}: step {} needs exactly one of wait, seconds, press, release, expect, expect_none, set, shot, push, gravity, expect_touching, expect_not_touching, stick, expect_sound, save, load, anim, expect_state, expect_particles, wind, cloth, expect_cloth, nav, expect_arrived, expect_reachable, expect_light, click or restart = true",
                     path.display(),
                     index + 1
                 ));
@@ -402,6 +456,17 @@ fn prepare(session: &Session, playtest: &Playtest) -> Result<()> {
     // Seeded before the scenes come back, so what draws random numbers as it starts (particle
     // effects, the game's own spawning) draws the same ones every run.
     session.call("z3d.seed", Some(json!({ "seed": playtest.seed.unwrap_or(0) })))?;
+    // The playtest's scene (or the start scene, after a playtest that played another).
+    match session.call("z3d.open_scene", Some(json!({ "scene": playtest.scene }))) {
+        Ok(opened) => {
+            if opened["changed"].as_bool() == Some(true) {
+                wait_for_open(session, opened["scene"].as_str().unwrap_or_default())?;
+            }
+        }
+        // No start scene, and none asked for: play what's there.
+        Err(_) if playtest.scene.is_none() => {}
+        Err(e) => return Err(e),
+    }
     let status_before = session.call("z3d.scene_status", Some(json!({})))?;
     let reloaded = session.call("z3d.reload", Some(json!({})))?;
     wait_for_reload(session, &status_before, &reloaded)?;
@@ -412,6 +477,34 @@ fn prepare(session: &Session, playtest: &Playtest) -> Result<()> {
     // Nothing held over from before (a `hold` longer than the steps after it).
     session.call("z3d.input", Some(json!({ "action": "release_all" })))?;
     Ok(())
+}
+
+/// Waits for a scene `z3d.open_scene` just opened to load (with what it includes).
+pub(crate) fn wait_for_open(session: &Session, scene: &str) -> Result<()> {
+    let start = Instant::now();
+    loop {
+        let now = session.call("z3d.scene_status", Some(json!({})))?;
+        if let Some(error) = now["files"][scene]["error"]["text"].as_str() {
+            return Err(format!("The scene {scene} doesn't load: {error}"));
+        }
+        if now["files"][scene]["version"].as_u64().unwrap_or(0) > 0 {
+            let mut last = now["files"].clone();
+            let mut quiet = Instant::now();
+            while quiet.elapsed() < Duration::from_millis(250) && start.elapsed() < Duration::from_secs(20) {
+                thread::sleep(Duration::from_millis(25));
+                let files = session.call("z3d.scene_status", Some(json!({})))?["files"].clone();
+                if files != last {
+                    last = files;
+                    quiet = Instant::now();
+                }
+            }
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(format!("The scene {scene} didn't load within 20 seconds (is the path right, from assets/?)."));
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 pub(crate) fn wait_for_reload(session: &Session, before: &Value, reloaded: &Value) -> Result<()> {
@@ -489,7 +582,18 @@ fn run_step(session: &Session, step: &Step, folder: &Path, sounds: &mut std::col
             }
             _ => return Err("an anim step has one of set, trigger or state".into()),
         }
-        session.call("z3d.anim_set", Some(params))?;
+        // A big model (a character from Zetta 3D, say) can take longer to load than the steps
+        // before this one: its animator is waited for, up to a minute.
+        let start = Instant::now();
+        loop {
+            match session.call("z3d.anim_set", Some(params.clone())) {
+                Err(e) if e.to_string().contains("isn't ready yet") && start.elapsed() < Duration::from_secs(60) => thread::sleep(Duration::from_millis(100)),
+                other => {
+                    other?;
+                    break;
+                }
+            }
+        }
         return Ok(None);
     }
     if let Some(button) = &step.click {
@@ -530,6 +634,47 @@ fn run_step(session: &Session, step: &Step, folder: &Path, sounds: &mut std::col
         let low = expect.min.unwrap_or(if expect.max.is_none() { 1 } else { 0 });
         let high = expect.max.unwrap_or(u64::MAX);
         return if alive >= low && alive <= high { Ok(Some(format!("{alive} alive"))) } else { Err(format!("{} has {alive} particles alive", expect.address)) };
+    }
+    if let Some(wind) = &step.wind {
+        let wind = serde_json::to_value(wind).map_err(|e| format!("wind: {e}"))?;
+        session.call("z3d.cloth_set", Some(json!({ "wind": wind })))?;
+        return Ok(None);
+    }
+    if let Some(cloth) = &step.cloth {
+        let params = match (cloth.reset, cloth.hold) {
+            (Some(true), None) => json!({ "entity": cloth.address, "reset": true }),
+            (None, Some(hold)) => json!({ "entity": cloth.address, "enabled": !hold }),
+            _ => return Err("a cloth step has `reset = true` or `hold` (true or false)".into()),
+        };
+        session.call("z3d.cloth_set", Some(params))?;
+        return Ok(None);
+    }
+    if let Some(expect) = &step.expect_cloth {
+        let result = session.call("z3d.cloth", Some(json!({ "entity": expect.address })))?;
+        let cloth = &result["cloths"][0];
+        if let Some(error) = cloth["error"].as_str() {
+            return Err(format!("{}'s cloth can't run: {error}", expect.address));
+        }
+        if cloth["ready"] != true {
+            return Err(format!("{}'s cloth hasn't started yet", expect.address));
+        }
+        let settled = cloth["settled"] == true;
+        let stretch = cloth["stretch"].as_f64().unwrap_or(0.0);
+        let inside = cloth["inside_body"].as_u64().unwrap_or(0);
+        let seen = format!("stretched {:.1}%, moving {} m/s{}, {inside} inside its body", stretch * 100.0, cloth["speed"], if settled { " (settled)" } else { "" });
+        if expect.settled == Some(true) && !settled {
+            return Err(format!("{}'s cloth hasn't settled: {seen}", expect.address));
+        }
+        if (expect.settled == Some(false) || expect.moving == Some(true)) && settled {
+            return Err(format!("{}'s cloth hangs still: {seen}", expect.address));
+        }
+        if expect.max_stretch.is_some_and(|max| stretch > max) {
+            return Err(format!("{}'s cloth is stretched too far: {seen}", expect.address));
+        }
+        if expect.inside_body.is_some_and(|max| inside > max) {
+            return Err(format!("{}'s cloth is inside its body: {seen}", expect.address));
+        }
+        return Ok(Some(seen));
     }
     if let Some(expect) = &step.expect_state {
         let result = session.call("z3d.anim", Some(json!({ "entity": expect.address })))?;

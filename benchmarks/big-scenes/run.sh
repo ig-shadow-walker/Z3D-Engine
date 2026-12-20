@@ -3,7 +3,7 @@
 # prints the median of each number. Results also go to benchmarks/big-scenes/results/.
 #
 # Usage: benchmarks/big-scenes/run.sh [--rounds N] [--look realistic|toon] [--level high|desktop|handheld|mobile]
-#                                      [--physics avian|rapier|jolt|physx] [scene ...]
+#                                      [--physics jolt|physx] [scene ...]
 #        benchmarks/big-scenes/run.sh --trace scene    (where the time goes, system by system)
 # Scenes: instances objects moving lights physics characters city
 
@@ -11,7 +11,7 @@ set -u
 HERE=${0:A:h}
 ROUNDS=3
 TRACE=0
-PHYSICS=rapier
+PHYSICS=jolt
 export BENCH_LOOK=realistic BENCH_LEVEL=high
 SCENES=()
 while (( $# )); do

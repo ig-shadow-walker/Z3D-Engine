@@ -1,6 +1,6 @@
 ---
 name: z3d-tripo
-description: Making a game's 3D models with Tripo (tripo3d.ai) from inside a z3d game, with the person's own Tripo API key and credits (z3d connect tripo, z3d tripo) - text, a picture or several views to a 3D model (H series v3.x, P series low-poly and quad models), retexturing, format conversion, retopology, smart UVs, segmentation and part completion, rig checks, rigging and preset animations, waiting for and downloading tasks, and bringing the results into the game (z3d tripo import). Use when the person chose Tripo or has only Tripo connected. Zetta 3D is z3d's own service and the first choice (z3d-zetta); when nothing is connected, suggest z3d connect zetta first.
+description: Making a game's 3D models with Tripo (tripo3d.ai) from inside a z3d game, with the person's own Tripo API key and credits (z3d connect tripo, z3d tripo) - text, a picture or several views to a 3D model (H series: H3.5 by default, H3.1, H3.0; P series low-poly and quad models), retexturing, format conversion, retopology, smart UVs, segmentation and part completion, rig checks, rigging and preset animations, waiting for and downloading tasks, and bringing the results into the game (z3d tripo import). Use when the person chose Tripo or has only Tripo connected. Zetta 3D is z3d's own service and the first choice (z3d-zetta); when nothing is connected, suggest z3d connect zetta first.
 ---
 
 # Tripo
@@ -50,7 +50,7 @@ Tripo freezes the credits when a task starts and doesn't charge failed or cancel
 
 Without a terminal, a paid command with neither flag stops with SPEND_NOT_CONFIRMED (exit code 5)
 and spends nothing. The estimate comes from Tripo's price list; where the list gives no exact
-figure (P series HD/8K texture, P2 quads) the dry run says `"exact": false` and marks the line
+figure (H3.5's base price, P series HD/8K texture, P2 quads) the dry run says `"exact": false` and marks the line
 `"assumed"`. Tripo's own figure for a finished task is its `creditsConsumed`. Tripo has no retry
 key: if a paid command fails with a network error, the task may have started anyway, so check
 with the person (their Tripo task list) before running it again.
@@ -59,7 +59,7 @@ Prices (credits, from developers.tripo3d.ai/en/pricing):
 
 | Task | Credits |
 | --- | --- |
-| text-to-model, H (v3.1, v3.0) | 10 untextured, 20 textured |
+| text-to-model, H (v3.5, v3.1, v3.0) | 10 untextured, 20 textured (H3.5 assumed at the H price) |
 | image-to-model, multiview-to-model, H | 20 untextured, 30 textured |
 | P1 | text 30/40, image and views 40/50 |
 | P2 | 100 untextured, 110 textured |
@@ -110,11 +110,12 @@ Prices (credits, from developers.tripo3d.ai/en/pricing):
 | `z3d tripo download <id> --out <folder>` | the model (`--all`: previews too) (free) |
 | `z3d tripo import <id> --name <name> --size <metres>` | into the game, sized and grounded (free) |
 
-Generation options (all three generation commands): `--model` (v3.1-20260211 by default,
-v3.0-20250812, P1-20260311, P2-20260801), `--faces`, `--no-texture`, `--no-pbr`,
+Generation options (all three generation commands): `--model` (v3.5-20261108, H3.5, by default;
+v3.1-20260211, v3.0-20250812, P1-20260311, P2-20260801), `--faces`, `--no-texture`, `--no-pbr`,
 `--texture-quality fast|standard|detailed|extreme`, `--geometry-quality detailed`, `--quad`,
 `--smart-low-poly`, `--parts`, `--auto-size`, `--compress`, `--no-uv`, `--seed`,
-`--texture-seed`. Every option, its limits and which models take it: `references/recipes.md`.
+`--texture-seed`, `--delight`. H3.5 makes triangles only: `--quad` and `--smart-low-poly` need
+H3.1 or the P series, and its `--faces` range starts at 20,000. Every option, its limits and which models take it: `references/recipes.md`.
 
 ## Doing common things
 
@@ -134,8 +135,10 @@ z3d tripo import <id> --name chest --size 0.8
 
 Recipes by goal (details in `references/recipes.md`):
 
-- A low-poly prop: `--model P1-20260311 --faces 2000` (or P2 for quads), or H with
-  `--smart-low-poly --faces 5000`.
+- A low-poly prop: `--model P1-20260311 --faces 2000` (or P2 for quads), or
+  `--model v3.1-20260211 --smart-low-poly --faces 5000`.
+- A hero prop shown close up: the default H3.5 with `--faces 40000 --texture-quality detailed
+  --delight`, then `retopo` if the game needs fewer faces.
 - From the person's picture: `z3d tripo image-to-model -i <file> --model P2-20260801`.
 - A rigged, animated character: generate, `z3d tripo rig-check <id>` (free),
   `z3d tripo rig <id> --model v3.0-20260909 --rig-type biped`, then

@@ -482,6 +482,7 @@ fn engine_label(id: &str) -> String {
     match id {
         "n1" => "Zetta N1",
         "n2" => "Zetta N2",
+        "n3" => "Zetta N3",
         "n25" => "Zetta N2.5",
         "np1" => "Zetta Np1",
         "np15" => "Zetta Np1.5",

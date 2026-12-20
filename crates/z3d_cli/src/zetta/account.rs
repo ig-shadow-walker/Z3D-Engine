@@ -63,8 +63,9 @@ pub enum CatalogCommand {
         #[arg(long)]
         images: bool,
     },
-    /// What the plan allows: generating at all, engines, finishing tools, private models,
-    /// multi-view, low-poly, quads, polygon budgets, jobs at once, image editing, 4K, pro engine.
+    /// What the plan allows: whether it's paid (threeD.paidPlan), engines, finishing tools, private
+    /// models, multi-view, low-poly, quads, polygon budgets, jobs at once, image editing, 4K, pro
+    /// engine, and a free account's free pictures left (images.freeImagesLeft).
     Entitlements,
     /// The credit price of every 3D option (1 credit = €0.01).
     Pricing,
@@ -72,7 +73,9 @@ pub enum CatalogCommand {
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum BillingCommand {
-    /// 3D plans, credit packs and Agent plans, with what each includes and costs.
+    /// 3D plans, credit packs and Agent plans, with what each includes and costs. Free accounts get
+    /// free credits for Zetta N2 models and 10 free pictures; every other engine, the finishing
+    /// tools, pipelines and more pictures need a 3D plan (or a trial code).
     Plans,
     /// The subscription and Agent plan: status and renewal dates.
     Subscription,
@@ -318,7 +321,7 @@ pub fn run_account(profile: Option<&str>, cmd: AccountCommand, out: Out) -> ZRes
                 )];
                 lines.push(format!("3D credits: {}   AI tokens: {}", v["credits"]["threeD"]["total"], v["credits"]["ai"]["total"]));
                 if !has_plan(v["plan"].as_str()) {
-                    lines.push(format!("No plan yet, so nothing can be generated. See `z3d zetta billing plans`{}.", if v["trialAvailable"] == true { ", or redeem a trial code with `z3d zetta account redeem <code>`" } else { "" }));
+                    lines.push(format!("Free account: your free credits make Zetta N2 models (`z3d zetta generate --engine n2`), and you have 10 free pictures (`z3d zetta catalog entitlements` shows how many are left). Everything else needs a plan: `z3d zetta billing plans`{}.", if v["trialAvailable"] == true { ", or redeem a trial code with `z3d zetta account redeem <code>`" } else { "" }));
                 }
                 lines.join("\n")
             });
@@ -328,7 +331,7 @@ pub fn run_account(profile: Option<&str>, cmd: AccountCommand, out: Out) -> ZRes
             out.result(&v, || {
                 let mut text = format!("Plan: {}\n3D credits: {} (monthly {}, bonus {}, purchased {})\nAI tokens: {}", v["plan"].as_str().unwrap_or("?"), v["threeD"]["total"], v["threeD"]["monthly"], v["threeD"]["bonus"], v["threeD"]["purchased"], v["ai"]["total"]);
                 if v["canSpend"] != true {
-                    text.push_str("\nNo plan: these balances can't be spent until one is chosen (`z3d zetta billing plans`) or a trial code is redeemed (`z3d zetta account redeem <code>`).");
+                    text.push_str("\nFree account: these 3D credits pay for Zetta N2 models (`z3d zetta generate --engine n2`). Everything else needs a plan (`z3d zetta billing plans`) or a trial code (`z3d zetta account redeem <code>`).");
                 }
                 text
             });
@@ -392,8 +395,11 @@ pub fn entitlements(client: &Client) -> ZResult<Value> {
     Ok(json!({
         "plan": three["plan"],
         "threeD": {
-            "generate": b("allowsPrivateGenerations"),
-            "engines": { "n25": b("allowsZettaN25"), "np1": b("allowsZettaNp1"), "np15": b("allowsZettaNp1") },
+            // Every account generates: a free one plain Zetta N2 models from its free credits.
+            "generate": true,
+            "paidPlan": b("allowsPrivateGenerations"),
+            // Zetta N3 is unlocked by the same plan flag as N2.5; N2 is open to every account.
+            "engines": { "n3": b("allowsZettaN25"), "n25": b("allowsZettaN25"), "n2": true, "np1": b("allowsZettaNp1"), "np15": b("allowsZettaNp1") },
             "finishingTools": b("allowsPostProcess"),
             "privateModels": b("allowsPrivateGenerations"),
             "maxMultiViewImages": e["maxMultiViewImages"],
@@ -403,14 +409,35 @@ pub fn entitlements(client: &Client) -> ZResult<Value> {
             "maxFaceCount": e["maxFaceCount"],
             "maxConcurrentJobs": if e["maxConcurrentJobs"].is_null() { e["concurrency"]["total"].clone() } else { e["maxConcurrentJobs"].clone() },
         },
-        "images": { "editing": i["allowsImageEditing"], "fourK": i["allows4kImages"], "proEngine": i["allowsProImageModel"] },
+        "images": images_entitlements(i),
     }))
+}
+
+/// The picture side of the entitlements: a free account's 10 pictures at 1K (null on a paid plan,
+/// which is unlimited), and a paid plan's Pro pictures when it has a monthly number.
+fn images_entitlements(i: &Value) -> Value {
+    let mut images = json!({
+        "editing": i["allowsImageEditing"],
+        "fourK": i["allows4kImages"],
+        "proEngine": i["allowsProImageModel"],
+        "maxResolution": i.get("maxImageResolution").cloned().unwrap_or(Value::Null),
+        "freeImageLimit": i.get("freeImageLimit").cloned().unwrap_or(Value::Null),
+        "freeImagesLeft": i.get("freeImagesLeft").cloned().unwrap_or(Value::Null),
+    });
+    if let Some(left) = i.get("proPicturesLeft") {
+        images["proPicturesPerMonth"] = i.get("proPicturesPerMonth").cloned().unwrap_or(Value::Null);
+        images["proPicturesLeft"] = left.clone();
+        images["proPicturesResetAt"] = i.get("proPicturesResetAt").cloned().unwrap_or(Value::Null);
+    }
+    images
 }
 
 pub fn pricing(client: &Client) -> ZResult<Value> {
     let result = client.get("/3d/pricing")?;
     let label_of = |model: &Value| match model.as_str() {
+        Some("n3") => json!("Zetta N3"),
         Some("n25") => json!("Zetta N2.5"),
+        Some("n2") => json!("Zetta N2"),
         Some("np1") => json!("Zetta NP1"),
         Some("np15") => json!("Zetta NP1.5"),
         Some(other) => json!(other),
@@ -426,9 +453,11 @@ pub fn run_catalog(profile: Option<&str>, cmd: CatalogCommand, out: Out) -> ZRes
         CatalogCommand::Engines { images: false } => {
             let v = engines_table();
             out.result(&v, || {
-                let mut lines = vec!["3D engines (z3d zetta generate --engine <flag>; every generation needs a paid plan):".to_string()];
+                let mut lines = vec!["3D engines (z3d zetta generate --engine <flag>; free accounts generate with n2 from their free credits, every other engine needs a paid plan):".to_string()];
                 for e in v["generate"].as_array().into_iter().flatten() {
-                    lines.push(format!("  {:<6} {:<12} {}", e["flag"].as_str().unwrap_or(""), e["label"].as_str().unwrap_or(""), e["description"].as_str().unwrap_or("")));
+                    let flag = e["flag"].as_str().unwrap_or("");
+                    let flag = if e["default"] == true { format!("{flag} (default)") } else if e["freeDefault"] == true { format!("{flag} (free accounts' default)") } else { flag.to_string() };
+                    lines.push(format!("  {:<28} {:<12} {}", flag, e["label"].as_str().unwrap_or(""), e["description"].as_str().unwrap_or("")));
                 }
                 lines.push("Finishing tools (z3d zetta refine <tool>):".into());
                 for t in v["refine"].as_array().into_iter().flatten() {
@@ -806,7 +835,10 @@ mod tests {
         let images = image_engines(&client).unwrap();
         assert_eq!((images["imageEngines"][0]["name"].as_str(), images["imageEngines"][0]["default"].as_bool(), images["imageEngines"][1]["name"].as_str()), (Some("flash"), Some(true), Some("image-1")));
         let table = engines_table();
-        assert_eq!(table["generate"][0]["flag"], "n2.5");
+        assert_eq!((table["generate"][0]["flag"].as_str(), table["generate"][0]["default"].as_bool()), (Some("n3"), Some(true)));
+        assert!(table["generate"].as_array().is_some_and(|g| g.iter().any(|e| e["flag"] == "n2" && e["freeDefault"] == true)));
+        // A free account: every account generates, N2 is open, the picture allowance shows.
+        assert_eq!(e["threeD"]["engines"]["n2"], true);
         assert!(table["refine"].as_array().is_some_and(|r| r.iter().any(|t| t["tool"] == "rig")));
     }
 

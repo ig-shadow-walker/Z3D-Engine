@@ -161,6 +161,35 @@ pub fn reload(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
     Ok(json!({ "reloaded": scenes }))
 }
 
+/// `z3d.open_scene`: `{ "scene": "scenes/systems/telekinesis.bsn" }` (or no scene, for the start
+/// scene) → replaces the opened scene with that one: its entities go, the new file's are
+/// spawned. A system's sandbox scene is opened this way. Returns whether it changed; when it
+/// did, the scene statuses start again, so wait for the new file's to appear.
+pub fn open_scene(In(params): In<Option<Value>>, world: &mut World) -> BrpResult {
+    let start = world.resource::<crate::StartScenePath>().0.clone();
+    let scene = match params.as_ref().and_then(|p| p["scene"].as_str()) {
+        Some(scene) => scene.trim_start_matches("assets/").to_string(),
+        None => start.clone().ok_or_else(|| BrpError::internal("give a `scene`: this game has no start_scene in z3d.toml"))?,
+    };
+    if !scene.ends_with(".bsn") {
+        return Err(BrpError::internal(format!("`{scene}` isn't a scene file (scene files end in .bsn)")));
+    }
+    let mut roots = world.query::<(Entity, &crate::OpenScene)>();
+    let open: Vec<(Entity, String)> = roots.iter(world).map(|(e, o)| (e, o.0.clone())).collect();
+    if open.len() == 1 && open[0].1 == scene {
+        return Ok(json!({ "scene": scene, "changed": false, "start_scene": start }));
+    }
+    for (entity, _) in &open {
+        world.entity_mut(*entity).despawn();
+    }
+    world.resource_mut::<SceneStatus>().0.clear();
+    let assets = world.resource::<AssetServer>().clone();
+    let mut commands = world.commands();
+    crate::open_scene_root(&mut commands, &assets, &scene);
+    world.flush();
+    Ok(json!({ "scene": scene, "changed": true, "closed": open.into_iter().map(|(_, s)| s).collect::<Vec<_>>(), "start_scene": start }))
+}
+
 /// `z3d.seed`: `{ "seed": n }` → restarts the game's random numbers from that seed.
 pub fn seed(In(params): In<Option<Value>>, mut random: ResMut<crate::Random>) -> BrpResult {
     let seed = params.as_ref().and_then(|p| p["seed"].as_u64()).ok_or_else(|| BrpError::internal("give a `seed` (a whole number)"))?;

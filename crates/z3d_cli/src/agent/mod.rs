@@ -17,6 +17,8 @@ use crate::run::emit;
 
 mod anim;
 mod audio;
+mod cape;
+mod cloth;
 mod fx;
 mod light;
 mod nav;
@@ -43,6 +45,7 @@ pub use saves::{Action as SavesAction, saves};
 pub use text::text;
 pub use anim::{Action as AnimAction, anim};
 pub use fx::{Action as FxAction, fx};
+pub use cloth::{Action as ClothAction, Cape as ClothCape, cloth};
 pub use light::{Action as LightAction, light};
 pub use nav::{Action as NavAction, nav};
 pub use terrain::{Action as TerrainAction, terrain};
@@ -629,6 +632,28 @@ pub fn set_live(address: &str, target: &str, value: Option<&str>, json: bool) ->
 }
 
 /// `z3d reload [scene]`: reloads scenes from their files, dropping live changes.
+/// `z3d open <scene>`: plays a scene in place of the start scene (a system's sandbox scene);
+/// with no scene, back to the start scene.
+pub fn open(scene: Option<&str>, json: bool) -> Result<u8> {
+    let (_, session) = running_game()?;
+    let opened = session.call("z3d.open_scene", Some(json!({ "scene": scene })))?;
+    let name = opened["scene"].as_str().unwrap_or_default().to_string();
+    let changed = opened["changed"].as_bool() == Some(true);
+    if changed {
+        playtest::wait_for_open(&session, &name)?;
+    }
+    if json {
+        emit(json!({ "event": "opened", "scene": name, "changed": changed, "start_scene": opened["start_scene"] }));
+    } else if !changed {
+        println!("{name} is already open.");
+    } else if opened["start_scene"].as_str() == Some(name.as_str()) {
+        println!("Back to the start scene, {name}.");
+    } else {
+        println!("Opened {name} in place of the start scene (`z3d open` with no scene goes back; restarting the game does too).");
+    }
+    Ok(0)
+}
+
 pub fn reload(scene: Option<&str>, json: bool) -> Result<u8> {
     let (_, session) = running_game()?;
     let before = session.call("z3d.scene_status", Some(json!({})))?;

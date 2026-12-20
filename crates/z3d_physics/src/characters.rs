@@ -80,7 +80,7 @@ pub(crate) fn velocity_after(moved: Vec3, wanted: Vec3, grounded: bool, up: Vec3
 
 /// How far a character's collider reaches below its centre, for "up" along +Y (or 0 for a
 /// shape z3d can't tell).
-#[cfg_attr(not(any(feature = "avian3d", feature = "avian2d")), allow(dead_code))]
+#[cfg_attr(not(feature = "rapier2d"), allow(dead_code))]
 pub(crate) fn bottom_of(collider: &crate::Collider) -> f32 {
     use crate::Collider as C;
     match collider {

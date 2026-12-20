@@ -2107,7 +2107,7 @@ pub fn import_into(api: &Api, game: &Game, a: &MeshyImportArgs, out: Out) -> ZRe
         }
     }
     let origin = Origin { kind: "meshy", service: Some(("meshy", fields)), ..Origin::default() };
-    let args = ImportArgs { source: a.id.clone(), name: a.name.clone(), size: a.size, height: a.height, facing: a.facing.clone(), force: a.force };
+    let args = ImportArgs { source: a.id.clone(), name: a.name.clone(), size: a.size, height: a.height, facing: a.facing.clone(), force: a.force, outfit: None };
     let mut value = bring::place(game, &bytes, &origin, format!("meshy-{}", slug(&short(&a.id))), &args)?;
     value["source"] = json!({ "kind": "meshy", "taskId": a.id, "taskKind": kind.id() });
     Ok(value)

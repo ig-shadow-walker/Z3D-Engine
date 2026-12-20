@@ -1,7 +1,12 @@
 //! `z3d zetta image …`: Zetta 3D's Image Studio. Make pictures from a prompt (concept art,
-//! references to turn into 3D), edit and combine them, remove backgrounds, and use the image
+//! references to turn into 3D), edit and combine them, run the picture tools (cut out, select,
+//! scene, effect, sticker, layers, vector, upscale, reframe), remove backgrounds, and use the image
 //! library, where every result is kept as `image:<id>` (any command that takes a picture takes
 //! that). The same commands, flags and requests as the zetta CLI's `image` commands.
+//!
+//! Paid plans make pictures without limit. A free account has 10 free pictures in all (generated,
+//! edited, combined, tool results and pictures drawn for 3D alike), on flash at 1K: they are
+//! checked first, as the server checks them, so a refused one costs nothing.
 //!
 //! Pictures come back with the reply, so saving them costs nothing: they are saved into the
 //! current folder (or --out) unless --no-download keeps them in the library only.
@@ -17,6 +22,10 @@ use super::{Out, ZResult, ZettaError, exit};
 
 /// How long a picture may take to make.
 const IMAGE_TIMEOUT_SECS: u64 = 180;
+/// Layer splits and 8K upscales take longest.
+const PICTURE_TOOL_TIMEOUT_SECS: u64 = 300;
+/// The one size a free account's pictures come in.
+pub const FREE_IMAGE_RESOLUTION: &str = "1K";
 /// Background removal takes pictures up to this size.
 const REMOVE_BG_MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_COMPOSE_PICTURES: usize = 14;
@@ -120,11 +129,12 @@ pub struct ImageOptions {
     /// Aspect ratio: 9:16, 2:3, 3:4, 4:5, 1:1, 5:4, 4:3, 3:2, 16:9 or 21:9.
     #[arg(long, value_enum)]
     pub aspect_ratio: Option<AspectRatio>,
-    /// Resolution: 1K, 2K or 4K (4K needs a paid plan and the pro engine).
+    /// Resolution: 1K, 2K or 4K. Free accounts make 1K only; 4K needs a paid plan and the pro engine.
     #[arg(long, value_enum)]
     pub resolution: Option<Resolution>,
-    /// Image engine by name: flash or pro (default: the best the plan allows). Some accounts also
-    /// have image-1, image-2 …: `z3d zetta catalog engines --images` lists them.
+    /// Image engine by name: flash or pro (default: the best the plan allows; flash on a free
+    /// account). Some accounts also have image-1, image-2 …: `z3d zetta catalog engines --images`
+    /// lists them.
     #[arg(long)]
     pub engine: Option<String>,
     /// A clean, square 1K picture made to be turned into 3D (sets the aspect ratio, resolution and
@@ -147,8 +157,9 @@ pub struct ImageOptions {
 
 #[derive(Subcommand, Clone, Debug)]
 pub enum ImageCommand {
-    /// Make a picture from a text prompt (paid plans). --for-3d makes a square picture ready for
-    /// `z3d zetta generate --image`.
+    /// Make a picture from a text prompt. --for-3d makes a square picture ready for
+    /// `z3d zetta generate --image`. Free accounts have 10 free pictures in all (generate, edit,
+    /// compose and tools together), on flash at 1K; paid plans are unlimited.
     Generate {
         /// What to draw (up to 5,000 characters).
         #[arg(short, long)]
@@ -159,7 +170,9 @@ pub enum ImageCommand {
         #[arg(long)]
         style: Vec<PathBuf>,
     },
-    /// Change a picture with an instruction (paid plans).
+    /// Change a picture with an instruction (free accounts: from their 10 free pictures). For an
+    /// exact job (cut out, remove or replace one part, a new scene, layers, upscale, a new shape)
+    /// use `z3d zetta image tool`.
     Edit {
         /// The picture: a file, a URL, or image:<id> from the image library.
         image: String,
@@ -169,7 +182,7 @@ pub enum ImageCommand {
         #[command(flatten)]
         options: ImageOptions,
     },
-    /// Combine 2–14 pictures into one, following a prompt (paid plans).
+    /// Combine 2–14 pictures into one, following a prompt (free accounts: from their 10 free pictures).
     Compose {
         /// 2–14 pictures: files, URLs or image:<id>, in any mix.
         #[arg(required = true, num_args = 2..)]
@@ -180,6 +193,21 @@ pub enum ImageCommand {
         #[command(flatten)]
         options: ImageOptions,
     },
+    /// Run an Image Studio picture tool. Each result is a new picture in the image library.
+    ///
+    /// cutout: one object on a transparent background. select: one part edited, removed or
+    /// replaced. scene: the subject in a new scene. effect: lighting, shadow, reflection or a graphic
+    /// on a surface. sticker: a new picture on a transparent background, from words. layers: the
+    /// picture split into layers, one picture each. vector: an editable vector picture. upscale: the
+    /// picture at 2K, 4K or 8K. reframe: the same picture in a new aspect ratio.
+    ///
+    /// Needs per tool: cutout [--target] · select --action and --target or --mask (plus
+    /// --instruction unless removing) · scene --scene · effect --instruction [--graphic] · sticker
+    /// --description (no picture) · layers [--names, 2–5] · vector a picture and/or --description ·
+    /// upscale --size · reframe --aspect-ratio [--instruction]. Counted in pictures as on
+    /// zetta3d.ai: 1 each (2 at 4K), 1 per layer, 5 for vector, 1 / 3 / 10 to upscale to 2K / 4K /
+    /// 8K. Free accounts spend their 10 free pictures.
+    Tool(ToolArgs),
     /// Remove a picture's background (saves a PNG: <name>-nobg.png beside it, or --out).
     RemoveBg {
         /// A PNG, JPEG or WebP picture (at most 8 MB).
@@ -227,8 +255,141 @@ pub enum ImageCommand {
     },
 }
 
+/// The Image Studio's picture tools.
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum PictureTool {
+    /// One object on a transparent background.
+    Cutout,
+    /// One part edited, removed or replaced.
+    Select,
+    /// The subject in a new scene.
+    Scene,
+    /// Lighting, shadow, reflection or a graphic on a surface.
+    Effect,
+    /// A new picture on a transparent background, from words.
+    Sticker,
+    /// The picture split into layers, one picture each.
+    Layers,
+    /// An editable vector picture.
+    Vector,
+    /// The picture at 2K, 4K or 8K.
+    Upscale,
+    /// The same picture in a new aspect ratio.
+    Reframe,
+}
+
+impl PictureTool {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PictureTool::Cutout => "cutout",
+            PictureTool::Select => "select",
+            PictureTool::Scene => "scene",
+            PictureTool::Effect => "effect",
+            PictureTool::Sticker => "sticker",
+            PictureTool::Layers => "layers",
+            PictureTool::Vector => "vector",
+            PictureTool::Upscale => "upscale",
+            PictureTool::Reframe => "reframe",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum Placement {
+    /// Keep the object where it is (the default).
+    #[value(name = "inPlace")]
+    InPlace,
+    /// Centre it.
+    Centered,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum SelectAction {
+    Edit,
+    Remove,
+    Replace,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum, PartialEq, Eq)]
+pub enum UpscaleSize {
+    #[value(name = "2K", alias = "2k")]
+    K2,
+    #[value(name = "4K", alias = "4k")]
+    K4,
+    #[value(name = "8K", alias = "8k")]
+    K8,
+}
+
+impl UpscaleSize {
+    fn as_str(self) -> &'static str {
+        match self {
+            UpscaleSize::K2 => "2K",
+            UpscaleSize::K4 => "4K",
+            UpscaleSize::K8 => "8K",
+        }
+    }
+}
+
+/// `z3d zetta image tool <tool> [image]`.
+#[derive(clap::Args, Clone, Debug)]
+pub struct ToolArgs {
+    /// The tool.
+    #[arg(value_enum)]
+    pub tool: PictureTool,
+    /// The picture: a file, a URL, or image:<id> (image:<id>/<n> for layer n of a split, from 0).
+    /// Not for sticker.
+    pub image: Option<String>,
+    /// cutout, select: the thing meant, in words ("the red car").
+    #[arg(long)]
+    pub target: Option<String>,
+    /// cutout: keep the object where it is (inPlace, default) or centre it.
+    #[arg(long, value_enum)]
+    pub placement: Option<Placement>,
+    /// select: what to do to the part.
+    #[arg(long, value_enum)]
+    pub action: Option<SelectAction>,
+    /// select: a black-and-white PNG the picture's size; white is what may change.
+    #[arg(long)]
+    pub mask: Option<PathBuf>,
+    /// select (edit, replace): the change. effect: the effect. reframe: what fills the new space.
+    #[arg(long)]
+    pub instruction: Option<String>,
+    /// scene: where to put the subject (place, light, mood).
+    #[arg(long)]
+    pub scene: Option<String>,
+    /// sticker, vector: the picture to make.
+    #[arg(long)]
+    pub description: Option<String>,
+    /// effect: a logo or label to wrap onto the object (a file, URL or image:<id>).
+    #[arg(long)]
+    pub graphic: Option<String>,
+    /// layers: 2–5 things to lift, back to front (repeat; the background is added). Left out,
+    /// they are found.
+    #[arg(long = "names")]
+    pub names: Vec<String>,
+    /// upscale: the size. 4K and 8K need a paid plan.
+    #[arg(long, value_enum)]
+    pub size: Option<UpscaleSize>,
+    /// reframe: the new shape. scene, sticker, vector: the shape.
+    #[arg(long, value_enum)]
+    pub aspect_ratio: Option<AspectRatio>,
+    /// Resolution: 1K, 2K or 4K. Free accounts make 1K only.
+    #[arg(long, value_enum)]
+    pub resolution: Option<Resolution>,
+    /// Image engine by name: flash or pro (default: the best the plan allows; flash on a free account).
+    #[arg(long)]
+    pub engine: Option<String>,
+    /// Folder to save the picture(s) into (default: the current folder).
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+    /// Keep the picture(s) in the image library only; don't save them here.
+    #[arg(long)]
+    pub no_download: bool,
+}
+
 pub fn run(client: &Client, command: ImageCommand, out: Out) -> ZResult<u8> {
     match command {
+        ImageCommand::Tool(args) => tool(client, &args, out),
         ImageCommand::Generate { prompt, options, style } => generate(client, &prompt, &options, &style, out),
         ImageCommand::Edit { image, prompt, options } => edit(client, &image, &prompt, &options, out),
         ImageCommand::Compose { images, prompt, options } => compose(client, &images, &prompt, &options, out),
@@ -421,14 +582,70 @@ fn engine_id(client: &Client, name: Option<&str>, resolution: Option<Resolution>
     Ok(engine["id"].as_str().map(str::to_string))
 }
 
-/// The options every image route shares, as the request wants them.
-fn request_options(client: &Client, o: &ImageOptions) -> ZResult<serde_json::Map<String, Value>> {
+/// A free account's picture allowance: 10 in all, at 1K.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FreePictures {
+    pub limit: u64,
+    pub left: u64,
+    pub max_resolution: String,
+}
+
+/// The allowance from `GET /2d/entitlements`, or `None` on a paid plan (unlimited) or when it can't
+/// be read: then nothing is refused here and the server decides.
+pub fn free_pictures_of(response: &Value) -> Option<FreePictures> {
+    let e = &response["entitlements"];
+    let left = e["freeImagesLeft"].as_i64()?;
+    Some(FreePictures { limit: e["freeImageLimit"].as_u64().unwrap_or(10), left: left.max(0) as u64, max_resolution: e["maxImageResolution"].as_str().unwrap_or(FREE_IMAGE_RESOLUTION).to_string() })
+}
+
+fn free_pictures(client: &Client) -> Option<FreePictures> {
+    client.get("/2d/entitlements").ok().and_then(|r| free_pictures_of(&r))
+}
+
+fn free_images_used(message: String) -> ZettaError {
+    ZettaError { code: "FREE_IMAGES_USED".into(), message, status: 403, details: json!({}), hint: Some("Free accounts have 10 pictures in all (generated, edited, composed and drawn for 3D alike). Choose a plan for unlimited pictures: `z3d zetta billing plans`, or `z3d zetta account redeem <code>` for a trial.".into()) }
+}
+
+/// Refuses what a free account can't make (none left, or a size above 1K) before anything is sent.
+fn check_free(free: Option<&FreePictures>, needed: u64, resolution: Option<Resolution>) -> ZResult<()> {
+    let Some(free) = free else { return Ok(()) };
+    if free.left < needed {
+        return Err(free_images_used(if free.left == 0 {
+            format!("You have used your {} free pictures. Choose a plan for unlimited pictures.", free.limit)
+        } else {
+            format!("This needs {needed} of your free pictures and {} are left. Choose a plan for unlimited pictures.", free.left)
+        }));
+    }
+    if let Some(r) = resolution.filter(|r| r.as_str() != free.max_resolution) {
+        return Err(ZettaError {
+            code: "IMAGE_RESOLUTION_REQUIRES_PLAN".into(),
+            message: format!("{} pictures come with a plan. Free accounts make pictures at {}.", r.as_str(), free.max_resolution),
+            status: 403,
+            details: json!({}),
+            hint: Some("Free accounts make pictures at 1K: leave out --resolution (or use 1K), or see `z3d zetta billing plans`.".into()),
+        });
+    }
+    Ok(())
+}
+
+/// The result, with the free pictures left after this one on a free account.
+fn with_allowance(mut value: Value, free: Option<&FreePictures>, used: u64) -> Value {
+    if let Some(free) = free {
+        value["freeImagesLeft"] = json!(free.left.saturating_sub(used));
+    }
+    value
+}
+
+/// The options every image route shares, as the request wants them. On a free account the
+/// allowance is checked first; with no size given, 1K is sent.
+fn request_options(client: &Client, o: &ImageOptions, free: Option<&FreePictures>) -> ZResult<serde_json::Map<String, Value>> {
     if o.subject.is_some() && !o.for_3d {
         return Err(ZettaError::usage("--subject goes with --for-3d."));
     }
     if o.for_3d && o.engine.is_some() {
         return Err(ZettaError::usage("--for-3d always uses the fast engine; leave out --engine."));
     }
+    check_free(free, 1, o.resolution)?;
     let model = if o.for_3d { None } else { engine_id(client, o.engine.as_deref(), o.resolution)? };
     let mut map = serde_json::Map::new();
     if let Some(a) = o.aspect_ratio {
@@ -436,6 +653,8 @@ fn request_options(client: &Client, o: &ImageOptions) -> ZResult<serde_json::Map
     }
     if let Some(r) = o.resolution {
         map.insert("resolution".into(), json!(r.as_str()));
+    } else if free.is_some() && !o.for_3d {
+        map.insert("resolution".into(), json!(FREE_IMAGE_RESOLUTION));
     }
     if let Some(m) = model {
         map.insert("model".into(), json!(m));
@@ -487,6 +706,9 @@ fn render_saved(r: &Value) -> String {
     if let Some(t) = r["text"].as_str().filter(|t| !t.is_empty()) {
         lines.push(format!("  note: {t}"));
     }
+    if let Some(left) = r["freeImagesLeft"].as_u64() {
+        lines.push(format!("  free pictures left: {left}"));
+    }
     if let Some(n) = r["next"].as_str() {
         lines.push(format!("  next:  {n}"));
     }
@@ -512,29 +734,31 @@ fn generate(client: &Client, prompt: &str, o: &ImageOptions, style: &[PathBuf], 
     if style.len() > 3 {
         return Err(ZettaError::usage("Give at most 3 --style pictures."));
     }
-    let mut body = request_options(client, o)?;
+    let free = free_pictures(client);
+    let mut body = request_options(client, o, free.as_ref())?;
     body.insert("prompt".into(), json!(prompt));
     if !style.is_empty() {
         body.insert("styleReferences".into(), Value::Array(style.iter().map(|p| inline_picture(p)).collect::<ZResult<_>>()?));
     }
     out.note("Making the picture...");
     let result = post_image(client, "/2d/generate", Value::Object(body))?;
-    let value = save_images(&result, o, "image")?;
+    let value = with_allowance(save_images(&result, o, "image")?, free.as_ref(), 1);
     out.result(&value, || render_saved(&value));
     Ok(exit::OK)
 }
 
 fn edit(client: &Client, image: &str, prompt: &str, o: &ImageOptions, out: Out) -> ZResult<u8> {
     check_prompt(prompt)?;
+    let free = free_pictures(client);
+    let mut body = request_options(client, o, free.as_ref())?;
     let source = picture_input(client, image)?;
-    let mut body = request_options(client, o)?;
     body.insert("prompt".into(), json!(prompt));
     if let Value::Object(s) = source {
         body.extend(s);
     }
     out.note("Editing the picture...");
     let result = post_image(client, "/2d/img-edit", Value::Object(body))?;
-    let value = save_images(&result, o, "edit")?;
+    let value = with_allowance(save_images(&result, o, "edit")?, free.as_ref(), 1);
     out.result(&value, || render_saved(&value));
     Ok(exit::OK)
 }
@@ -544,6 +768,8 @@ fn compose(client: &Client, pictures: &[String], prompt: &str, o: &ImageOptions,
     if pictures.len() < 2 || pictures.len() > MAX_COMPOSE_PICTURES {
         return Err(ZettaError::usage(format!("Give 2 to {MAX_COMPOSE_PICTURES} pictures to combine.")));
     }
+    let free = free_pictures(client);
+    let mut body = request_options(client, o, free.as_ref())?;
     let mut images = Vec::new();
     let mut ids = Vec::new();
     for p in pictures {
@@ -555,7 +781,6 @@ fn compose(client: &Client, pictures: &[String], prompt: &str, o: &ImageOptions,
             ids.push(id);
         }
     }
-    let mut body = request_options(client, o)?;
     body.insert("prompt".into(), json!(prompt));
     if !images.is_empty() {
         body.insert("images".into(), Value::Array(images));
@@ -565,8 +790,123 @@ fn compose(client: &Client, pictures: &[String], prompt: &str, o: &ImageOptions,
     }
     out.note(&format!("Combining {} pictures...", pictures.len()));
     let result = post_image(client, "/2d/img-compose", Value::Object(body))?;
-    let value = save_images(&result, o, "compose")?;
+    let value = with_allowance(save_images(&result, o, "compose")?, free.as_ref(), 1);
     out.result(&value, || render_saved(&value));
+    Ok(exit::OK)
+}
+
+/// What a picture tool counts as before it runs (the Studio's numbers).
+pub fn pictures_for(tool: PictureTool, size: Option<UpscaleSize>, names: usize, resolution: Option<Resolution>) -> u64 {
+    match tool {
+        PictureTool::Vector => 5,
+        PictureTool::Upscale => match size {
+            Some(UpscaleSize::K8) => 10,
+            Some(UpscaleSize::K4) => 3,
+            _ => 1,
+        },
+        PictureTool::Layers if names > 0 => names as u64 + 1,
+        _ if resolution == Some(Resolution::K4) => 2,
+        _ => 1,
+    }
+}
+
+fn said(value: &Option<String>) -> Option<String> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+/// `z3d zetta image tool`: `POST /2d/tools`.
+fn tool(client: &Client, a: &ToolArgs, out: Out) -> ZResult<u8> {
+    let name = a.tool.as_str();
+    if a.tool == PictureTool::Sticker && a.image.is_some() {
+        return Err(ZettaError::usage("sticker makes a new picture from --description; leave out the picture."));
+    }
+    if !matches!(a.tool, PictureTool::Sticker | PictureTool::Vector) && a.image.is_none() {
+        return Err(ZettaError::usage(format!("{name} needs a picture: a file, a URL or image:<id>.")));
+    }
+    if a.names.len() > 5 {
+        return Err(ZettaError::usage("Give at most 5 --names."));
+    }
+    let free = free_pictures(client);
+    check_free(free.as_ref(), pictures_for(a.tool, a.size, a.names.len(), a.resolution), a.resolution)?;
+    let model = engine_id(client, a.engine.as_deref(), a.resolution)?;
+    let mut body = serde_json::Map::new();
+    body.insert("tool".into(), json!(name));
+    if let Some(image) = &a.image {
+        // image:<id>/<n>: one layer of a split.
+        let layer = image.strip_prefix("image:").and_then(|rest| rest.split_once('/')).and_then(|(id, n)| Some((id.parse::<u64>().ok()?, n.parse::<u64>().ok()?)));
+        match layer {
+            Some((id, index)) => {
+                body.insert("sourcePostId".into(), json!(id));
+                body.insert("sourceIndex".into(), json!(index));
+            }
+            None => {
+                if let Value::Object(source) = picture_input(client, image)? {
+                    body.extend(source);
+                }
+            }
+        }
+    }
+    if let Some(graphic) = &a.graphic {
+        let source = picture_input(client, graphic)?;
+        if let Some(id) = source["sourcePostId"].as_u64() {
+            body.insert("graphicPostId".into(), json!(id));
+        } else if let Some(image) = source.get("image") {
+            body.insert("graphic".into(), image.clone());
+        }
+    }
+    if let Some(mask) = &a.mask {
+        body.insert("mask".into(), inline_picture(mask)?);
+    }
+    for (key, value) in [("target", said(&a.target)), ("instruction", said(&a.instruction)), ("scene", said(&a.scene)), ("description", said(&a.description))] {
+        if let Some(v) = value {
+            body.insert(key.into(), json!(v));
+        }
+    }
+    if let Some(p) = a.placement {
+        body.insert("placement".into(), json!(if p == Placement::InPlace { "inPlace" } else { "centered" }));
+    }
+    if let Some(action) = a.action {
+        body.insert("action".into(), json!(match action {
+            SelectAction::Edit => "edit",
+            SelectAction::Remove => "remove",
+            SelectAction::Replace => "replace",
+        }));
+    }
+    if !a.names.is_empty() {
+        body.insert("names".into(), json!(a.names));
+    }
+    if let Some(size) = a.size {
+        body.insert("size".into(), json!(size.as_str()));
+    }
+    if let Some(ratio) = a.aspect_ratio {
+        body.insert("aspectRatio".into(), json!(ratio.as_str()));
+    }
+    if let Some(r) = a.resolution {
+        body.insert("resolution".into(), json!(r.as_str()));
+    } else if free.is_some() {
+        body.insert("resolution".into(), json!(FREE_IMAGE_RESOLUTION));
+    }
+    if let Some(m) = model {
+        body.insert("model".into(), json!(m));
+    }
+    out.note(&format!("Running {name}..."));
+    let result = client.post("/2d/tools", Req::body(Value::Object(body)).once().timeout(PICTURE_TOOL_TIMEOUT_SECS).key(new_key()))?;
+    let save = ImageOptions { out: a.out.clone(), no_download: a.no_download, ..ImageOptions::default() };
+    let mut value = save_images(&result, &save, name)?;
+    let pictures = result["pictures"].as_u64().unwrap_or(1);
+    value["tool"] = json!(name);
+    value["layers"] = result["layers"].clone();
+    value["pictures"] = json!(pictures);
+    let value = with_allowance(value, free.as_ref(), pictures.max(1));
+    out.result(&value, || {
+        let mut text = render_saved(&value);
+        if let Some(layers) = value["layers"].as_array().filter(|l| !l.is_empty()) {
+            let names: Vec<&str> = layers.iter().filter_map(Value::as_str).collect();
+            text.push_str(&format!("\n  layers: {} (back to front; image:{}/<n> picks one, from 0)", names.join(", "), value["imageId"]));
+        }
+        text.push_str(&format!("\n  counted as {pictures} picture{}", if pictures == 1 { "" } else { "s" }));
+        text
+    });
     Ok(exit::OK)
 }
 
@@ -801,9 +1141,9 @@ mod tests {
         let server = TestServer::start(vec![Route::json("POST", "/api/2d/img-edit", json!({ "postId": 9, "images": [] }))]);
         let client = server.client();
         let only_subject = ImageOptions { subject: Some(Subject::Environment), ..ImageOptions::default() };
-        assert_eq!(request_options(&client, &only_subject).unwrap_err().code, "USAGE");
+        assert_eq!(request_options(&client, &only_subject, None).unwrap_err().code, "USAGE");
         let with_engine = ImageOptions { for_3d: true, engine: Some("pro".into()), ..ImageOptions::default() };
-        assert_eq!(request_options(&client, &with_engine).unwrap_err().code, "USAGE");
+        assert_eq!(request_options(&client, &with_engine, None).unwrap_err().code, "USAGE");
         let dir = scratch("edit");
         let options = ImageOptions { for_3d: true, subject: Some(Subject::Object), no_download: true, ..ImageOptions::default() };
         run(&client, ImageCommand::Edit { image: "image:812".into(), prompt: "remove the cushion".into(), options }, out()).unwrap();
@@ -811,6 +1151,90 @@ mod tests {
         assert_eq!((body["sourcePostId"].as_u64(), body["for3D"].as_bool(), body["subject"].as_str()), (Some(812), Some(true), Some("object")));
         assert!(body.get("image").is_none());
         assert!(std::fs::read_dir(&dir).unwrap().next().is_none());
+    }
+
+    fn free_routes(left: i64) -> Vec<Route> {
+        vec![
+            Route::json("GET", "/api/2d/entitlements", json!({ "plan": "free", "entitlements": { "allowsImageEditing": true, "allows4kImages": false, "allowsProImageModel": false, "maxImageResolution": "1K", "freeImageLimit": 10, "freeImagesLeft": left } })),
+            Route::json("POST", "/api/2d/generate", json!({ "postId": 30, "images": [] })),
+            Route::json("POST", "/api/2d/tools", json!({ "postId": 31, "images": [], "tool": "layers", "prompt": "", "aspectRatio": null, "resolution": "1K", "layers": ["background", "cat", "lamp"], "pictures": 3 })),
+        ]
+    }
+
+    #[test]
+    fn a_free_account_makes_1k_pictures_from_its_ten() {
+        let server = TestServer::start(free_routes(4));
+        let client = server.client();
+        let keep = ImageOptions { no_download: true, ..ImageOptions::default() };
+        run(&client, ImageCommand::Generate { prompt: "a lamp".into(), options: keep.clone(), style: vec![] }, out()).unwrap();
+        assert_eq!(server.last("POST", "/api/2d/generate").unwrap().json()["resolution"], "1K", "with no size, 1K is sent");
+        // 2K is refused before anything is sent.
+        let big = ImageOptions { resolution: Some(Resolution::K2), ..keep.clone() };
+        let refused = run(&client, ImageCommand::Generate { prompt: "a lamp".into(), options: big, style: vec![] }, out()).unwrap_err();
+        assert_eq!((refused.code.as_str(), refused.exit_code()), ("IMAGE_RESOLUTION_REQUIRES_PLAN", exit::ACCESS));
+        assert_eq!(server.requests().iter().filter(|r| r.path() == "/api/2d/generate").count(), 1);
+        // None left: refused too.
+        let used = TestServer::start(free_routes(0));
+        let e = run(&used.client(), ImageCommand::Generate { prompt: "a lamp".into(), options: keep, style: vec![] }, out()).unwrap_err();
+        assert_eq!((e.code.as_str(), e.exit_code()), ("FREE_IMAGES_USED", exit::ACCESS));
+        assert!(used.last("POST", "/api/2d/generate").is_none());
+        // A paid plan has no allowance (unlimited).
+        assert_eq!(free_pictures_of(&json!({ "entitlements": { "allowsImageEditing": true, "freeImagesLeft": null } })), None);
+    }
+
+    fn tool_args(extra: &[&str]) -> ToolArgs {
+        use clap::Parser;
+        #[derive(clap::Parser)]
+        struct T {
+            #[command(flatten)]
+            a: ToolArgs,
+        }
+        let mut argv = vec!["t"];
+        argv.extend_from_slice(extra);
+        T::parse_from(argv).a
+    }
+
+    #[test]
+    fn picture_tools_send_what_each_tool_needs() {
+        let server = TestServer::start(vec![Route::json("POST", "/api/2d/tools", json!({ "postId": 40, "images": [], "tool": "select", "prompt": "", "aspectRatio": null, "resolution": "2K", "layers": null, "pictures": 1 }))]);
+        let client = server.client();
+        let dir = scratch("tools");
+        let mask = dir.join("mask.png");
+        std::fs::write(&mask, PNG_1X1).unwrap();
+        run(&client, ImageCommand::Tool(tool_args(&["select", "image:812", "--action", "replace", "--target", " the sky ", "--instruction", "a stormy sunset", "--mask", mask.to_str().unwrap(), "--no-download"])), out()).unwrap();
+        let sent = server.last("POST", "/api/2d/tools").unwrap();
+        let body = sent.json();
+        assert_eq!((body["tool"].clone(), body["sourcePostId"].clone(), body["action"].clone(), body["target"].clone(), body["instruction"].clone()), (json!("select"), json!(812), json!("replace"), json!("the sky"), json!("a stormy sunset")));
+        assert_eq!(body["mask"]["contentType"], "image/png");
+        assert!(sent.header("idempotency-key").is_some());
+        // One layer of a split; upscale's size; a library graphic for effect.
+        run(&client, ImageCommand::Tool(tool_args(&["upscale", "image:812/2", "--size", "8k", "--no-download"])), out()).unwrap();
+        let body = server.last("POST", "/api/2d/tools").unwrap().json();
+        assert_eq!((body["sourcePostId"].clone(), body["sourceIndex"].clone(), body["size"].clone()), (json!(812), json!(2), json!("8K")));
+        run(&client, ImageCommand::Tool(tool_args(&["effect", "image:1", "--instruction", "print it on the mug", "--graphic", "image:7", "--no-download"])), out()).unwrap();
+        assert_eq!(server.last("POST", "/api/2d/tools").unwrap().json()["graphicPostId"], 7);
+        run(&client, ImageCommand::Tool(tool_args(&["sticker", "--description", "a cartoon fox", "--placement", "centered", "--no-download"])), out()).unwrap();
+        let body = server.last("POST", "/api/2d/tools").unwrap().json();
+        assert!(body.get("sourcePostId").is_none() && body.get("image").is_none());
+        // What a tool can't take is refused locally.
+        assert_eq!(run(&client, ImageCommand::Tool(tool_args(&["sticker", "image:1"])), out()).unwrap_err().code, "USAGE");
+        assert_eq!(run(&client, ImageCommand::Tool(tool_args(&["cutout"])), out()).unwrap_err().code, "USAGE");
+        // The Studio's counts.
+        assert_eq!((pictures_for(PictureTool::Vector, None, 0, None), pictures_for(PictureTool::Upscale, Some(UpscaleSize::K4), 0, None), pictures_for(PictureTool::Layers, None, 2, None), pictures_for(PictureTool::Scene, None, 0, Some(Resolution::K4))), (5, 3, 3, 2));
+    }
+
+    #[test]
+    fn a_free_account_spends_free_pictures_on_tools() {
+        let server = TestServer::start(free_routes(3));
+        let client = server.client();
+        // 8K upscale counts as 10: refused with 3 left.
+        let e = run(&client, ImageCommand::Tool(tool_args(&["upscale", "image:1", "--size", "8K"])), out()).unwrap_err();
+        assert_eq!(e.code, "FREE_IMAGES_USED");
+        assert!(server.last("POST", "/api/2d/tools").is_none());
+        let dir = scratch("layers");
+        run(&client, ImageCommand::Tool(tool_args(&["layers", "image:812", "--names", "cat", "--names", "lamp", "--out", dir.to_str().unwrap()])), out()).unwrap();
+        let body = server.last("POST", "/api/2d/tools").unwrap().json();
+        assert_eq!((body["names"].clone(), body["resolution"].clone()), (json!(["cat", "lamp"]), json!("1K")));
     }
 
     #[test]

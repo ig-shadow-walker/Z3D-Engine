@@ -48,7 +48,8 @@ Keep the status line current: it's how the next person (or agent) knows where it
 ## 3. Concept rounds
 
 With Zetta 3D connected (z3d-zetta). Pictures are cheap next to models, but they still cost:
-say how many you'll draw and get a yes.
+say how many you'll draw and get a yes. On a free account they come out of its 10 free pictures
+(z3d-zetta, references/images.md): draw two takes, not four, and keep edits for the turnaround.
 
 ```bash
 z3d zetta image generate -p "goblin scout, hunched, huge ears, lantern on its back, full body, front view, <style suffix>" --for-3d --style art/style/ref-1.png --out art/concepts

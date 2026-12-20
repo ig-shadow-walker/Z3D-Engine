@@ -34,12 +34,32 @@ pub fn entities(world: &Value) -> Vec<Entity<'_>> {
         .collect()
 }
 
-/// A field of a component: `["translation", "y"]` of `Transform`.
+/// A value written as an enum variant with fields, as physics components are
+/// (`{ "Sphere": { "radius": 0.5 } }` for `Collider::Sphere { radius: 0.5 }`): its name and fields.
+fn variant(value: &Value) -> Option<(&str, &Value)> {
+    let map = value.as_object()?;
+    if map.len() != 1 {
+        return None;
+    }
+    let (name, fields) = map.iter().next()?;
+    (name.starts_with(|c: char| c.is_ascii_uppercase()) && fields.is_object()).then_some((name.as_str(), fields))
+}
+
+/// A field of a component: `["translation", "y"]` of `Transform`. As in Z3D's queries, a
+/// variant's fields are reached without naming it (`Collider.radius`), and `.0` is the one
+/// value of a component that wraps one (`LinearVelocity.0.y`, `Mass.0`).
 fn field<'a>(entity: &'a Entity, component: &str, path: &[String]) -> Option<&'a Value> {
     let mut at = entity.components.get(component)?;
     for part in path {
         at = match at {
-            Value::Object(map) => map.get(part)?,
+            Value::Object(map) => match map.get(part) {
+                Some(found) => found,
+                None => match variant(at) {
+                    Some((_, fields)) => fields.get(part)?,
+                    None if part == "0" => at,
+                    None => return None,
+                },
+            },
             Value::Array(list) => list.get(part.parse::<usize>().ok()?)?,
             _ => return None,
         };
@@ -113,7 +133,7 @@ fn matches(query: &Query, entity: &Entity, all: &[Entity]) -> Result<bool, Strin
         },
         Query::Has(path) => match path.segments.as_slice() {
             [component] => entity.components.contains_key(component),
-            [component, variant] => entity.components.get(component).and_then(Value::as_str) == Some(variant.as_str()),
+            [component, name] => entity.components.get(component).is_some_and(|value| value.as_str() == Some(name.as_str()) || variant(value).is_some_and(|(found, _)| found == name)),
             _ => false,
         },
         Query::Compare { component, field: path, op, value, .. } => match field(entity, component.last(), path) {
@@ -150,12 +170,18 @@ pub fn show(value: &Value) -> String {
     }
 }
 
-/// A component as one line: `Transform { translation: { x: 1.0, ... } }`, or `Visibility::Hidden`.
+/// A component as one line: `Transform { translation: { x: 1.0, ... } }`, `Visibility::Hidden`,
+/// `Collider::Sphere { radius: 0.5 }`, or `Mass(2.0)`.
 fn component_text(name: &str, value: &Value) -> String {
     match value {
         Value::String(variant) => format!("{name}::{variant}"),
         Value::Object(map) if map.is_empty() => name.to_string(),
-        other => format!("{name} {}", show(other)),
+        Value::Object(map) if map.len() == 1 && map.contains_key("0") => format!("{name}({})", show(&map["0"])),
+        other => match variant(other) {
+            Some((found, fields)) if fields.as_object().is_some_and(Map::is_empty) => format!("{name}::{found}"),
+            Some((found, fields)) => format!("{name}::{found} {}", show(fields)),
+            None => format!("{name} {}", show(other)),
+        },
     }
 }
 
@@ -251,5 +277,35 @@ mod tests {
         assert_eq!(describe(&world(), "Player").unwrap()["address"], "Arena/Player");
         assert!(describe(&world(), "Nobody").is_err());
         assert_eq!(snapshot(&world())["entities"]["Game"]["Game"], "Game { phase: \"Over\", score: 7.0 }");
+    }
+
+    #[test]
+    fn physics_components_read_as_in_z3d_games() {
+        let world = json!([
+            { "id": "1", "address": "Ball", "name": "Ball", "tags": [], "parent": null, "children": [], "components": {
+                "RigidBody": "Dynamic", "Collider": { "Sphere": { "radius": 0.5 } }, "LinearVelocity": { "x": 0.0, "y": -2.0, "z": 0.0 },
+                "Mass": { "0": 2.0 }, "Sensor": {} } },
+            { "id": "2", "address": "Level", "name": "Level", "tags": [], "parent": null, "children": [], "components": {
+                "Collider": "TriMeshFromMesh", "Joint": { "kind": "Hinge", "limits": { "x": 0.0, "y": 90.0 } } } }
+        ]);
+        let count = |q: &str| query(&world, q, &[]).unwrap()["count"].as_u64().unwrap();
+        assert_eq!(count("RigidBody::Dynamic"), 1);
+        assert_eq!(count("Collider::Sphere"), 1);
+        assert_eq!(count("Collider::TriMeshFromMesh"), 1);
+        assert_eq!(count("Collider::Cuboid"), 0);
+        assert_eq!(count("Collider.radius > 0.4"), 1);
+        assert_eq!(count("LinearVelocity.0.y < 0.0"), 1);
+        assert_eq!(count("LinearVelocity.y < 0.0"), 1);
+        assert_eq!(count("Mass.0 == 2.0"), 1);
+        assert_eq!(count("Joint.kind == JointKind::Hinge && Joint.limits.y > 45.0"), 1);
+        assert_eq!(count("Sensor"), 1);
+        let shown = snapshot(&world);
+        assert_eq!(shown["entities"]["Ball"]["Collider"], "Collider::Sphere { radius: 0.5 }");
+        assert_eq!(shown["entities"]["Ball"]["Mass"], "Mass(2.0)");
+        assert_eq!(shown["entities"]["Ball"]["Sensor"], "Sensor");
+        assert_eq!(shown["entities"]["Ball"]["RigidBody"], "RigidBody::Dynamic");
+        assert_eq!(shown["entities"]["Level"]["Collider"], "Collider::TriMeshFromMesh");
+        let radius = query(&world, "Collider", &["Collider.radius".into()]).unwrap();
+        assert_eq!(radius["entities"][0]["values"]["Collider.radius"], "0.5");
     }
 }

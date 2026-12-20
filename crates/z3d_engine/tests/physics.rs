@@ -2,9 +2,9 @@
 //! scene file falling, landing and bouncing, collision messages, ray casts, pushes and
 //! determinism. The same tests run on every engine:
 //!
-//! `cargo test -p z3d_engine --features avian3d --test physics` (or rapier3d, jolt, physx). With the
+//! `cargo test -p z3d_engine --features jolt --test physics` (or physx). With the
 //! `agent` feature too, also `z3d physics`'s methods.
-#![cfg(any(feature = "avian3d", feature = "rapier3d", feature = "jolt", feature = "physx"))]
+#![cfg(any(feature = "jolt", feature = "physx"))]
 
 use std::fs;
 use std::path::{Path, PathBuf};

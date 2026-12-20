@@ -25,7 +25,8 @@ z3d zetta account usage
 z3d zetta account connections
 ```
 
-- `account credits`: the balance per pool, and `canSpend` (false without a plan).
+- `account credits`: the balance per pool, and `canSpend`. On a free account the 3D credits pay
+  for Zetta N2 models only.
 - `account usage`: what was charged and refunded, newest first, and where (Z3D's usage shows as
   its own).
 - `account redeem <code>`: a trial code (10 days of the Basic plan, once per account): the
@@ -39,14 +40,17 @@ z3d zetta catalog entitlements
 z3d zetta catalog pricing
 ```
 
-`catalog engines` lists engines and their limits (face counts per quality and polygon type);
-`--images` lists the image engines. `catalog entitlements` says what the plan allows (`false`
-for generating without a plan).
+`catalog engines` lists engines and their limits (face counts per quality and polygon type),
+marking the default (n3) and the free accounts' default (n2); `--images` lists the image
+engines. `catalog entitlements` says what the plan allows: `threeD.paidPlan` (false on a free
+account), `threeD.engines` (`n2` true on every account), and for pictures `images.maxResolution`,
+`images.freeImageLimit` and `images.freeImagesLeft` (null on a paid plan, which is unlimited).
 
 ## Plans and billing
 
-There's no free tier: everything that makes something needs a plan. `z3d zetta billing plans`
-lists plans and credit packs. Buying is the person's: `z3d zetta billing checkout <plan>` prints
+A free account gets free credits for plain Zetta N2 models (`z3d zetta generate --engine n2`)
+and 10 free pictures. Every other engine, the finishing tools, pipelines, private models, bigger
+pictures and more of them need a plan. `z3d zetta billing plans` lists plans and credit packs. Buying is the person's: `z3d zetta billing checkout <plan>` prints
 a link to the hosted payment page, and `z3d zetta billing portal` a link to manage the
 subscription. z3d never sees card details. `z3d zetta billing subscription` shows the plan and
 when it renews.
@@ -62,7 +66,7 @@ are shown once when made. Only for the person to ask for; an account has at most
 | --- | --- | --- |
 | 2 | USAGE, VALIDATION_FAILED, BUILD_PROBLEMS, FILE_NOT_FOUND, UNSUPPORTED_FILE_TYPE, INVALID_IMAGE, FILE_TOO_LARGE, MODEL_CAPABILITY_UNSUPPORTED | Fix the input; the message and `details.problems` say what |
 | 3 | NOT_CONNECTED, INVALID_SESSION, INVALID_API_KEY, API_KEY_NOT_ALLOWED, LOGIN_TIMEOUT, NO_BROWSER | The person connects: `z3d connect zetta` (or with an API key) |
-| 4 | PLAN_REQUIRED, PLAN_CAPABILITY_REQUIRED, EARLY_ACCESS_REQUIRED, IMAGE_EDITING_REQUIRES_PLAN, IMAGE_4K_REQUIRES_PLAN | The plan doesn't allow it: tell the person (`z3d zetta billing plans`); for 4K pictures, use 2K |
+| 4 | PLAN_REQUIRED, PLAN_CAPABILITY_REQUIRED, MODEL_NOT_AVAILABLE, EARLY_ACCESS_REQUIRED, IMAGE_EDITING_REQUIRES_PLAN, IMAGE_4K_REQUIRES_PLAN, IMAGE_PRO_MODEL_REQUIRES_PLAN, FREE_IMAGES_USED, IMAGE_RESOLUTION_REQUIRES_PLAN | The plan doesn't allow it: tell the person (`z3d zetta billing plans`). On a free account, models go on `--engine n2`; FREE_IMAGES_USED means the 10 free pictures are used; IMAGE_RESOLUTION_REQUIRES_PLAN: leave out `--resolution` (1K). For 4K pictures on a plan without it, use 2K. IMAGE_EDITING_REQUIRES_PLAN now covers only AI texture maps |
 | 5 | SPEND_NOT_CONFIRMED, SPEND_LIMIT, INSUFFICIENT_CREDITS | Price it, ask, then `--max-credits N`; not enough credits: tell the person (`z3d zetta account credits`) |
 | 6 | NOT_FOUND | Wrong id, or another account's |
 | 7 | JOB_LIMIT_REACHED, GEN3D_NOT_READY | Wait for a running job first (`z3d zetta asset wait <id>`) |

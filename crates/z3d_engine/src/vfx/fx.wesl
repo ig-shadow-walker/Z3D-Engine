@@ -13,7 +13,7 @@ struct Fx {
     // A shape's own numbers: what each shader reads from them is up to it.
     params: array<vec4<f32>, 16>,
     // x: seconds (wraps at an hour), y: glowing effects' brightness (nits per unit),
-    // z: the shape's opacity, w: unused.
+    // z: the shape's opacity, w: the height of the floor it stands on.
     globals: vec4<f32>,
     // xyz: towards the sun (world).
     sun_dir: vec4<f32>,
@@ -21,6 +21,8 @@ struct Fx {
     sun_color: vec4<f32>,
     // rgb: ambient light.
     ambient: vec4<f32>,
+    // More of a shape's own numbers, for shaders with many.
+    more: array<vec4<f32>, 64>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> fx: Fx;
@@ -40,6 +42,15 @@ const PI: f32 = 3.14159265359;
 
 fn param(i: u32) -> vec4<f32> {
     return fx.params[i];
+}
+
+fn more(i: u32) -> vec4<f32> {
+    return fx.more[i];
+}
+
+// The height of the floor the shape stands on (`FxShape::floor`).
+fn floor_height() -> f32 {
+    return fx.globals.w;
 }
 
 fn time() -> f32 {

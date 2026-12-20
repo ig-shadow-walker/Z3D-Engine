@@ -57,7 +57,9 @@ which pieces are reused or made from parameters.
 
 1. Keep the code in small parts with clear owners: input, player, threats, rules and score,
    camera, feedback, HUD. Plugins per part in `src/` (z3d-code); scenes and prefabs in
-   `assets/scenes/` (z3d-scenes).
+   `assets/scenes/` (z3d-scenes). Every mechanic more than one place uses (an ability, health,
+   doors, pickups) is a system: built once in `src/systems/` with its own sandbox scene and
+   playtest, then used by adding its components (z3d-systems; `systems.md` lists them).
 2. Build in playable steps (input, state, entity, collision, feedback, HUD, sound) so the game
    plays after each one. Prove each step with `z3d check` and a playtest or `z3d shot`.
 3. Build one representative encounter at the real camera distance with the real hero and real

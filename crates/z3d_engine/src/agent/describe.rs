@@ -80,8 +80,7 @@ fn is_internal(type_path: &str) -> bool {
 /// ...) are the ones to read and change, and z3d keeps the engine's in step with them. Left
 /// out of descriptions unless all are asked for.
 fn is_physics_engine(type_path: &str) -> bool {
-    const ENGINES: [&str; 5] = ["avian3d::", "avian2d::", "bevy_rapier3d::", "bevy_rapier2d::", "bevy_transform_interpolation::"];
-    ENGINES.iter().any(|engine| type_path.starts_with(engine))
+    type_path.starts_with("bevy_rapier2d::")
 }
 
 /// Components Bevy works out by itself every frame, or that a description shows another way

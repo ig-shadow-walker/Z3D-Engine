@@ -19,7 +19,9 @@ should end with one of these, and a feature is done when a playtest covers it.
 ## How it works
 
 A playtest pauses the game's clock, seeds its random numbers (`seed`, default 0), reloads every
-scene file so it starts from them, then runs its steps in order. Time moves only in `wait` and
+scene file so it starts from them, then runs its steps in order. It plays the start scene, or
+the scene its `scene` names (`scene = "scenes/systems/telekinesis.bsn"`, a system's sandbox;
+z3d-systems); `z3d open <scene>` does the same by hand. Time moves only in `wait` and
 `seconds` steps, in steps of exactly 1/60 s (one physics step each at the default 60 a second),
 however fast the computer is: without a window, steps run as fast as the game's frames do,
 so a minute of game time usually takes well under a minute. It stops at the first failing

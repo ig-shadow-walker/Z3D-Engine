@@ -103,6 +103,43 @@ pub const RUNTIME: &[(&str, &str)] = template![
     "src/z3d/terrain/material.ts" => "src/z3d/terrain/material.ts",
     "src/z3d/terrain/physics.ts" => "src/z3d/terrain/physics.ts",
     "src/z3d/terrain/instancer.ts" => "src/z3d/terrain/instancer.ts",
+    "src/z3d/navigation/index.ts" => "src/z3d/navigation/index.ts",
+    "src/z3d/navigation/config.ts" => "src/z3d/navigation/config.ts",
+    "src/z3d/navigation/sources.ts" => "src/z3d/navigation/sources.ts",
+    "src/z3d/navigation/build.ts" => "src/z3d/navigation/build.ts",
+    "src/z3d/navigation/draw.ts" => "src/z3d/navigation/draw.ts",
+    "src/z3d/physics/index.ts" => "src/z3d/physics/index.ts",
+    "src/z3d/physics/components.ts" => "src/z3d/physics/components.ts",
+    "src/z3d/physics/geometry.ts" => "src/z3d/physics/geometry.ts",
+    "src/z3d/physics/jolt.ts" => "src/z3d/physics/jolt.ts",
+    "src/z3d/physics/agent.ts" => "src/z3d/physics/agent.ts",
+    "src/z3d/cloth/index.ts" => "src/z3d/cloth/index.ts",
+    "src/z3d/cloth/def.ts" => "src/z3d/cloth/def.ts",
+    "src/z3d/cloth/model.ts" => "src/z3d/cloth/model.ts",
+    "src/z3d/cloth/wind.ts" => "src/z3d/cloth/wind.ts",
+    "src/z3d/cloth/colliders.ts" => "src/z3d/cloth/colliders.ts",
+    "src/z3d/cloth/jolt.ts" => "src/z3d/cloth/jolt.ts",
+    "src/z3d/cloth/solver.ts" => "src/z3d/cloth/solver.ts",
+    "src/z3d/cloth/gpu.ts" => "src/z3d/cloth/gpu.ts",
+    "src/z3d/cloth/wrap.ts" => "src/z3d/cloth/wrap.ts",
+    // The shader both engines run, as the engine has it.
+    "src/z3d/cloth/solver.wgsl" => "../../crates/z3d_engine/src/cloth/solver.wesl",
+    "src/z3d/cloth/draw.ts" => "src/z3d/cloth/draw.ts",
+    "src/z3d/cloth/agent.ts" => "src/z3d/cloth/agent.ts",
+    "src/z3d/cloth/check.ts" => "src/z3d/cloth/check.ts",
+    // Characters dressed on Zetta 3D: their garments' cloth, by Zetta's own solver.
+    "src/z3d/outfit/index.ts" => "src/z3d/outfit/index.ts",
+    "src/z3d/outfit/agent.ts" => "src/z3d/outfit/agent.ts",
+    "src/z3d/outfit/runtime.ts" => "src/z3d/outfit/runtime.ts",
+    "src/z3d/outfit/config.ts" => "src/z3d/outfit/config.ts",
+    "src/z3d/outfit/cloth-runtime.ts" => "src/z3d/outfit/cloth-runtime.ts",
+    "src/z3d/outfit/cloth-rig.ts" => "src/z3d/outfit/cloth-rig.ts",
+    "src/z3d/outfit/cloth-sim.ts" => "src/z3d/outfit/cloth-sim.ts",
+    "src/z3d/outfit/cloth-xpbd.ts" => "src/z3d/outfit/cloth-xpbd.ts",
+    "src/z3d/outfit/cloth-freedom.ts" => "src/z3d/outfit/cloth-freedom.ts",
+    "src/z3d/outfit/cloth-draw.ts" => "src/z3d/outfit/cloth-draw.ts",
+    "src/z3d/outfit/cloth-draw-choice.ts" => "src/z3d/outfit/cloth-draw-choice.ts",
+    "src/z3d/outfit/flags.ts" => "src/z3d/outfit/flags.ts",
 ];
 
 /// `z3d new <path> --target web --engine threejs`.
@@ -259,10 +296,47 @@ pub fn setup(json: bool) -> Result<u8> {
     Ok(0)
 }
 
+/// Packages z3d's runtime (src/z3d/) imports besides three: navigation's Recast and physics's
+/// Jolt (JoltPhysics.js). A game made before the runtime needed one gets it added to its
+/// package.json. Only a game that imports that part of the runtime bundles it.
+pub const RUNTIME_PACKAGES: &[(&str, &str)] = &[("@recast-navigation/core", "0.44.0"), ("jolt-physics", "1.1.2")];
+
+/// package.json's text with the runtime's packages its `dependencies` lack, or None when it has
+/// them all (a line each, so the file keeps its layout).
+fn with_runtime_packages(text: &str) -> Option<String> {
+    let parsed: serde_json::Value = serde_json::from_str(text).ok()?;
+    let missing: Vec<&(&str, &str)> = RUNTIME_PACKAGES.iter().filter(|(name, _)| parsed["dependencies"].get(name).is_none() && parsed["devDependencies"].get(name).is_none()).collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let at = text.find("\"dependencies\"")?;
+    let open = at + text[at..].find('{')? + 1;
+    let after = &text[open..];
+    let indent = after.trim_start_matches(['\r', '\n']).chars().take_while(|c| *c == ' ' || *c == '\t').collect::<String>();
+    let empty = after.trim_start().starts_with('}');
+    let indent = if indent.is_empty() { "    ".to_string() } else { indent };
+    let lines: Vec<String> = missing.iter().map(|(name, version)| format!("\n{indent}\"{name}\": \"{version}\"")).collect();
+    let insert = if empty { format!("{}\n", lines.join(",")) } else { format!("{},", lines.join(",")) };
+    let out = format!("{}{insert}{}", &text[..open], after);
+    serde_json::from_str::<serde_json::Value>(&out).ok().map(|_| out)
+}
+
 /// The game's packages, installed when they aren't.
 pub(crate) fn ensure_packages(project: &Project, json: bool) -> Result<()> {
     node_major()?;
-    if project.dir.join("node_modules/vite").is_dir() && project.dir.join("node_modules/three").is_dir() {
+    let package = project.dir.join("package.json");
+    let added = match fs::read_to_string(&package).ok().as_deref().and_then(with_runtime_packages) {
+        Some(text) => {
+            write(&package, &text)?;
+            if !json {
+                eprintln!("Added z3d's runtime packages to package.json ({}).", RUNTIME_PACKAGES.iter().map(|(n, v)| format!("{n} {v}")).collect::<Vec<_>>().join(", "));
+            }
+            true
+        }
+        None => false,
+    };
+    let installed = RUNTIME_PACKAGES.iter().all(|(name, _)| project.dir.join("node_modules").join(name).is_dir());
+    if !added && installed && project.dir.join("node_modules/vite").is_dir() && project.dir.join("node_modules/three").is_dir() {
         return Ok(());
     }
     if !json {
@@ -385,8 +459,12 @@ pub(crate) fn typecheck(project: &Project) -> std::result::Result<(), Vec<serde_
 pub fn check(project: &Project, json: bool) -> Result<u8> {
     let mut passed: Vec<String> = Vec::new();
     let mut problems: Vec<serde_json::Value> = Vec::new();
+    let mut wind = None;
     match fs::read_to_string(project.dir.join("z3d.toml")).map_err(|e| e.to_string()).and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string())) {
-        Ok(_) => passed.push("z3d.toml is valid".into()),
+        Ok(settings) => {
+            wind = settings.get("wind").cloned();
+            passed.push("z3d.toml is valid".into());
+        }
         Err(e) => problems.push(json!({ "kind": "settings", "file": "z3d.toml", "message": e })),
     }
     ensure_packages(project, json)?;
@@ -400,6 +478,37 @@ pub fn check(project: &Project, json: bool) -> Result<u8> {
         let _ = session.call("z3d.clock", Some(json!({ "action": "step", "steps": 30 })));
         let log = fs::read_to_string(project.dir.join(".z3d").join("background.log")).unwrap_or_default();
         let errors: Vec<&str> = log.lines().filter(|l| l.starts_with("browser error: ")).collect();
+        // Cloth files and the wind read as the game reads them (whether or not it has cloth yet).
+        let cloth_files: Vec<(String, String)> = files_in(&project.dir.join("public"))
+            .into_iter()
+            .filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().ends_with(".cloth.toml")))
+            .map(|f| (f.strip_prefix(&project.dir).unwrap_or(&f).to_string_lossy().replace('\\', "/"), fs::read_to_string(&f).unwrap_or_else(|_| "\u{0}".into())))
+            .collect();
+        if !cloth_files.is_empty() || wind.is_some() {
+            let sent: Vec<serde_json::Value> = cloth_files.iter().map(|(path, source)| json!({ "path": path, "source": source })).collect();
+            match session.call("z3d.cloth_check", Some(json!({ "files": sent, "wind": wind }))) {
+                Ok(read) => {
+                    let mut bad = 0;
+                    for file in read["files"].as_array().into_iter().flatten() {
+                        if let Some(error) = file["error"].as_str() {
+                            bad += 1;
+                            problems.push(json!({ "kind": "cloth", "file": "", "message": format!("{}: {error}", file["path"].as_str().unwrap_or("?")) }));
+                        }
+                    }
+                    // The game says so itself when it has cloth (it reads the wind as it loads).
+                    match read["wind"].as_str() {
+                        Some(error) if !errors.iter().any(|logged| logged.contains(error)) => problems.push(json!({ "kind": "settings", "file": "", "message": format!("z3d.toml: {error}") })),
+                        Some(_) => {}
+                        None if wind.is_some() => passed.push("the wind is one the game can have".into()),
+                        None => {}
+                    }
+                    if !cloth_files.is_empty() && bad == 0 {
+                        passed.push(if cloth_files.len() == 1 { "its cloth file reads".to_string() } else { format!("its {} cloth files read", cloth_files.len()) });
+                    }
+                }
+                Err(e) => problems.push(json!({ "kind": "cloth", "file": "", "message": format!("the game's cloth files couldn't be checked: {e}") })),
+            }
+        }
         if errors.is_empty() {
             let backend = session.call("z3d.hello", None).ok().and_then(|h| h["backend"].as_str().map(str::to_string)).unwrap_or_else(|| "?".into());
             passed.push(format!("the game starts and plays 30 steps without errors (drawing with {backend})"));
@@ -505,6 +614,23 @@ mod tests {
         assert_eq!(problems[0].0, "src/game/game.ts");
         assert_eq!((problems[0].1, problems[0].2), (12, 5));
         assert!(problems[0].3.contains("TS2322") && problems[0].3.contains("more detail"));
+    }
+
+    #[test]
+    fn adds_the_runtime_packages_to_an_older_game() {
+        let old = "{\n  \"name\": \"g\",\n  \"dependencies\": {\n    \"three\": \"0.187.0\"\n  }\n}\n";
+        let new = with_runtime_packages(old).unwrap();
+        assert!(new.starts_with("{\n  \"name\": \"g\""), "keeps its layout: {new}");
+        let parsed: serde_json::Value = serde_json::from_str(&new).unwrap();
+        for (name, version) in RUNTIME_PACKAGES {
+            assert_eq!(parsed["dependencies"][name], *version);
+        }
+        assert_eq!(parsed["dependencies"]["three"], "0.187.0");
+        assert!(with_runtime_packages(&new).is_none(), "nothing to add twice");
+        let empty = with_runtime_packages("{\"dependencies\": {}}").unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&empty).is_ok());
+        let template = include_str!("../../../../templates/threejs/package.json.tmpl").replace("{{name}}", "g");
+        assert!(with_runtime_packages(&template).is_none(), "new games have them");
     }
 
     #[test]

@@ -11,5 +11,16 @@ const game = await Game.create(canvas, {
     pause: ["Escape", "gamepad:Start"],
   },
 });
-setup(game);
+// `z3d open systems/<name>` (or a playtest's `scene = "systems/<name>"`) plays that system's
+// sandbox (src/game/systems/<name>/sandbox.ts) in place of the game, while it's developed.
+// A `setup` may be async (physics and navigation load WebAssembly): the game starts after it.
+const sandbox = import.meta.env.DEV ? new URLSearchParams(location.search).get("z3d-scene") : null;
+if (sandbox) {
+  const sandboxes = import.meta.glob<{ setup: (game: Game) => unknown }>("./game/systems/*/sandbox.ts");
+  const open = sandboxes[`./game/${sandbox}/sandbox.ts`];
+  if (!open) throw new Error(`there's no src/game/${sandbox}/sandbox.ts`);
+  await (await open()).setup(game);
+} else {
+  await setup(game);
+}
 game.start();

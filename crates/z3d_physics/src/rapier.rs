@@ -1,8 +1,8 @@
-//! The Rapier physics engine (2D or 3D) behind z3d's physics components.
+//! The Rapier physics engine (2D games) behind z3d's physics components.
 //!
-//! As with Avian: z3d's components are the ones games and scene files use, and Rapier's
-//! counterparts follow them (set before each step when z3d's are added or changed, removed
-//! with them). Velocities flow back after each step without counting as a change.
+//! z3d's components are the ones games and scene files use, and Rapier's counterparts follow
+//! them (set before each step when z3d's are added or changed, removed with them). Velocities
+//! flow back after each step without counting as a change.
 //!
 //! Some z3d components map onto one Rapier component together: [`LinearVelocity`] and
 //! [`AngularVelocity`] onto `Velocity`, the dampings onto `Damping`, [`ConstantForce`] and
@@ -19,24 +19,14 @@
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 
-#[cfg(feature = "rapier2d")]
 use bevy_rapier2d as rapier;
-#[cfg(feature = "rapier3d")]
-use bevy_rapier3d as rapier;
-
 use rapier::prelude as rp;
 
 use crate::{
     Collider, CollisionEnded, CollisionStarted, PendingImpulses, PhysicsFilter, PhysicsSettings, RayHit, ShapeHit,
 };
 
-#[cfg(feature = "rapier3d")]
-type Vector = Vec3;
-#[cfg(feature = "rapier2d")]
 type Vector = Vec2;
-#[cfg(feature = "rapier3d")]
-type Rotation = Quat;
-#[cfg(feature = "rapier2d")]
 type Rotation = f32;
 
 pub(crate) struct RapierBackend {
@@ -141,14 +131,6 @@ fn joints(
                 rope.into()
             }
             kind => {
-                #[cfg(feature = "rapier3d")]
-                let (mask, axis) = match kind {
-                    crate::JointKind::Hinge => (JointAxesMask::LOCKED_REVOLUTE_AXES, Some(JointAxis::AngX)),
-                    crate::JointKind::Slider => (JointAxesMask::LOCKED_PRISMATIC_AXES, Some(JointAxis::LinX)),
-                    crate::JointKind::Ball => (JointAxesMask::LOCKED_SPHERICAL_AXES, None),
-                    _ => (JointAxesMask::LOCKED_FIXED_AXES, None),
-                };
-                #[cfg(feature = "rapier2d")]
                 let (mask, axis) = match kind {
                     crate::JointKind::Hinge | crate::JointKind::Ball => (JointAxesMask::LOCKED_REVOLUTE_AXES, Some(JointAxis::AngX)),
                     crate::JointKind::Slider => (JointAxesMask::LOCKED_PRISMATIC_AXES, Some(JointAxis::LinX)),
@@ -176,12 +158,6 @@ fn joints(
     }
 }
 
-#[cfg(feature = "rapier3d")]
-fn pose(frame: Isometry3d) -> rapier::rapier::math::Pose {
-    rapier::rapier::math::Pose::from_parts(Vec3::from(frame.translation), frame.rotation)
-}
-
-#[cfg(feature = "rapier2d")]
 fn pose(frame: Isometry3d) -> rapier::rapier::math::Pose {
     rapier::rapier::math::Pose::new(Vec3::from(frame.translation).truncate(), frame.rotation.to_euler(EulerRot::ZYX).0)
 }
@@ -229,103 +205,37 @@ fn locked_axes(l: &crate::LockedAxes) -> rp::LockedAxes {
     let mut locked = rp::LockedAxes::empty();
     locked.set(rp::LockedAxes::TRANSLATION_LOCKED_X, l.translate_x);
     locked.set(rp::LockedAxes::TRANSLATION_LOCKED_Y, l.translate_y);
-    #[cfg(feature = "rapier3d")]
-    {
-        locked.set(rp::LockedAxes::TRANSLATION_LOCKED_Z, l.translate_z);
-        locked.set(rp::LockedAxes::ROTATION_LOCKED_X, l.rotate_x);
-        locked.set(rp::LockedAxes::ROTATION_LOCKED_Y, l.rotate_y);
-        locked.set(rp::LockedAxes::ROTATION_LOCKED_Z, l.rotate_z);
-    }
-    #[cfg(feature = "rapier2d")]
     locked.set(rp::LockedAxes::ROTATION_LOCKED, l.rotate_z);
     locked
 }
 
-#[cfg(feature = "rapier3d")]
-fn vector(v: Vec3) -> Vector {
-    v
-}
-
-#[cfg(feature = "rapier2d")]
 fn vector(v: Vec3) -> Vector {
     v.truncate()
 }
 
-#[cfg(feature = "rapier3d")]
-fn angular(v: Vec3) -> Vec3 {
-    v
-}
-
-#[cfg(feature = "rapier2d")]
 fn angular(v: Vec3) -> f32 {
     v.z
 }
 
-#[cfg(feature = "rapier3d")]
-fn from_vector(v: Vector) -> Vec3 {
-    v
-}
-
-#[cfg(feature = "rapier2d")]
 fn from_vector(v: Vector) -> Vec3 {
     v.extend(0.0)
 }
 
-#[cfg(feature = "rapier3d")]
-fn from_angular(v: Vec3) -> Vec3 {
-    v
-}
-
-#[cfg(feature = "rapier2d")]
 fn from_angular(v: f32) -> Vec3 {
     Vec3::new(0.0, 0.0, v)
 }
 
-#[cfg(feature = "rapier3d")]
-fn rotation(q: Quat) -> Rotation {
-    q
-}
-
-#[cfg(feature = "rapier2d")]
 fn rotation(q: Quat) -> Rotation {
     q.to_euler(EulerRot::ZYX).0
 }
 
-/// The direction as Rapier takes it, or `None` when it has no part in the game's plane (2D).
-#[cfg(feature = "rapier3d")]
-fn direction(d: Dir3) -> Option<Vector> {
-    Some(d.as_vec3())
-}
-
-#[cfg(feature = "rapier2d")]
+/// The direction as Rapier takes it, or `None` when it has no part in the game's plane.
 fn direction(d: Dir3) -> Option<Vector> {
     Dir2::new(d.truncate()).ok().map(|d| d.as_vec2())
 }
 
 /// Rapier's shape for a z3d collider, or why there's none.
 pub(crate) fn native_collider(collider: &Collider) -> Result<rp::Collider, String> {
-    #[cfg(feature = "rapier3d")]
-    let shape = match collider {
-        Collider::Sphere { radius } => Some(rp::Collider::ball(*radius)),
-        Collider::Cuboid { half_size } => Some(rp::Collider::cuboid(half_size.x, half_size.y, half_size.z)),
-        Collider::Capsule { radius, half_length } => Some(rp::Collider::capsule_y(*half_length, *radius)),
-        Collider::Cylinder { radius, half_height } => Some(rp::Collider::cylinder(*half_height, *radius)),
-        Collider::Cone { radius, height } => Some(rp::Collider::cone(height / 2.0, *radius)),
-        Collider::ConvexHull { points } => {
-            Some(rp::Collider::convex_hull(points).ok_or("the points of a ConvexHull collider have no volume (fewer than 4, or all flat)")?)
-        }
-        Collider::TriMesh { vertices, indices } => {
-            if let Some(bad) = indices.iter().flatten().find(|&&i| i as usize >= vertices.len()) {
-                return Err(format!("a TriMesh collider's index {bad} is past its {} vertices", vertices.len()));
-            }
-            Some(rp::Collider::trimesh(vertices.clone(), indices.clone()).map_err(|e| format!("a TriMesh collider: {e}"))?)
-        }
-        Collider::Heightfield { heights, columns, rows, scale, holes } => {
-            Some(rp::Collider::from(crate::heightfield::parry_shape(heights, *columns, *rows, *scale, holes)?))
-        }
-        _ => None,
-    };
-    #[cfg(feature = "rapier2d")]
     let shape = match collider {
         Collider::Circle { radius } => Some(rp::Collider::ball(*radius)),
         Collider::Rectangle { half_size } => Some(rp::Collider::cuboid(half_size.x, half_size.y)),

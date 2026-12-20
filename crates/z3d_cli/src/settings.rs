@@ -34,6 +34,10 @@ pub struct Settings {
     pub navigation: Option<toml::Table>,
     /// Terrain: the game checks it when it starts; z3d builds the terrain feature in.
     pub terrain: Option<toml::Table>,
+    /// Cloth: z3d builds the cloth feature in when the table is there.
+    pub cloth: Option<toml::Table>,
+    /// The wind (cloth feels it): the game checks it when it starts.
+    pub wind: Option<toml::Table>,
     /// How exported games are built.
     pub export: ExportSettings,
     /// The packs the game uses (see packs.rs).

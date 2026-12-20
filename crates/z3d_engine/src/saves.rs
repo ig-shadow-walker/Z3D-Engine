@@ -318,7 +318,7 @@ const NOT_SAVED: [&str; 17] = [
 
 /// Physics engines' own components (z3d keeps them in step with z3d's, which are saved).
 fn is_engine_internal(type_path: &str) -> bool {
-    ["avian3d::", "avian2d::", "bevy_rapier3d::", "bevy_rapier2d::", "bevy_transform_interpolation::", "bevy_render::", "bevy_camera::primitives"]
+    ["bevy_rapier2d::", "bevy_render::", "bevy_camera::primitives"]
         .iter()
         .any(|p| type_path.starts_with(p))
 }
