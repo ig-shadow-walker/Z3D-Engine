@@ -2,14 +2,16 @@
 //! to GitHub (see release.rs for what a release holds). Not shown in z3d's help: it's for
 //! whoever releases z3d, from the engine's checkout.
 //!
-//! 1. Packs the engine and its Bevy fork into the engine bundle.
-//! 2. Builds `z3d` for every computer it runs on, with the bundle's checksum built in, so
+//! 1. Checks the official packs against this z3d (`packs::for_release`): they're released apart,
+//!    so a new z3d can leave them behind. It says which need work; the release goes on.
+//! 2. Packs the engine and its Bevy fork into the engine bundle.
+//! 3. Builds `z3d` for every computer it runs on, with the bundle's checksum built in, so
 //!    each z3d downloads exactly the engine released with it. Everything is built on this
 //!    Mac with the tools z3d already installs for games: Apple's for Macs, Zig for Linux,
 //!    and Rust's linker with Microsoft's libraries (through xwin) for Windows. z3d's own C
 //!    code (the `ring` crypto library its downloads use) is compiled by Apple's clang
 //!    against Microsoft's headers for Windows.
-//! 3. Adds the installers, `z3d-version.txt` and `SHA256SUMS`, then prints the commands
+//! 4. Adds the installers, `z3d-version.txt` and `SHA256SUMS`, then prints the commands
 //!    that publish it. It uploads nothing itself.
 
 use std::fs::{self, File};
@@ -21,6 +23,7 @@ use serde_json::json;
 
 use crate::engine::{Engine, Result};
 use crate::linux::tools::{self as linux, LinuxTools};
+use crate::packs::{Standing, State};
 use crate::release::{REPOSITORY, engine_archive, program_archive};
 use crate::run::{cargo_command, emit, ensure_rust_targets};
 use crate::windows::tools::{self as windows, WindowsTools};
@@ -84,15 +87,25 @@ pub fn build(options: &Options) -> Result<u8> {
     }
 
     let version = engine.version.clone();
+    if version != env!("CARGO_PKG_VERSION") {
+        return Err(format!(
+            "This z3d is {}, built before the engine's checkout became {version}. Release with one built from it: \
+             `cargo run -p z3d_cli -- release`.",
+            env!("CARGO_PKG_VERSION")
+        ));
+    }
     let output = options.output.clone().unwrap_or_else(|| engine.root.join("target/releases").join(format!("v{version}")));
     let _ = fs::remove_dir_all(&output);
     fs::create_dir_all(&output).map_err(|e| format!("Couldn't create {}: {e}", output.display()))?;
 
+    // Packs are released apart, from their own repository (`z3d pack publish`). Checked first:
+    // it's quicker than the builds, and what it finds is worth knowing before them.
+    let packs = crate::packs::for_release(json);
+    say_packs(&packs, &version, json);
+
     say(json, &format!("Packing the engine {version}..."));
     let packed = crate::bundle::pack_bundle(&engine, Some(output.clone()))?;
     let _ = fs::remove_file(output.join(format!("{}.sha256", engine_archive(&version))));
-
-    // Packs are released apart, from their own repository (`z3d pack publish`).
 
     for (computer, triple) in &computers {
         say(json, &format!("Building z3d {version} for {computer}..."));
@@ -123,9 +136,53 @@ pub fn build(options: &Options) -> Result<u8> {
         eprintln!("  git tag v{version} && git push origin v{version}");
         eprintln!("Tag the skills repository too: this z3d reads its own skills from that tag (before it's pushed, from the main branch).");
         eprintln!("  git -C {} tag {skills_tag} && git -C {} push origin {skills_tag}", skills.display(), skills.display());
+        if packs.as_ref().map_or(true, |(all, _)| all.iter().any(|p| p.state != State::Ready)) {
+            eprintln!();
+            say_packs(&packs, &version, json);
+            eprintln!("New pack versions can go out before this release: older z3d versions keep taking the ones made for them.");
+        }
+        eprintln!("\nThen the release itself:");
         eprintln!("  gh release create v{version} --repo {REPOSITORY} --title \"z3d {version}\" {}/*", output.display());
     }
     Ok(0)
+}
+
+/// Says how the official packs stand with this z3d.
+fn say_packs(packs: &Result<(Vec<Standing>, Option<String>)>, version: &str, json: bool) {
+    let (all, unknown) = match packs {
+        Ok(found) => found,
+        Err(problem) => {
+            if json {
+                emit(json!({ "event": "packs_for_release", "version": version, "problem": problem }));
+            } else {
+                eprintln!("The official packs weren't checked with z3d {version}: {problem}");
+            }
+            return;
+        }
+    };
+    if json {
+        emit(json!({ "event": "packs_for_release", "version": version, "packs": all, "catalog_problem": unknown }));
+        return;
+    }
+    eprintln!("The official packs with z3d {version}:");
+    for pack in all {
+        let state = match pack.state {
+            State::Ready => "ready",
+            State::NotPublished => "works, but isn't published",
+            State::NeedsNewVersion => "compiles, but doesn't say it works with this z3d: people on it can't add it",
+            State::Broken => "DOESN'T COMPILE",
+        };
+        eprintln!("  {} {} (for z3d {}): {state}", pack.name, pack.version, pack.z3d);
+        for problem in &pack.problems {
+            eprintln!("      {problem}");
+        }
+        if !pack.todo.is_empty() {
+            eprintln!("      To do: {}", pack.todo);
+        }
+    }
+    if let Some(problem) = unknown {
+        eprintln!("  Which versions are published isn't known: {problem}");
+    }
 }
 
 fn say(json: bool, message: &str) {
