@@ -136,6 +136,7 @@ pub const RUNTIME: &[(&str, &str)] = template![
     "src/z3d/outfit/cloth-rig.ts" => "src/z3d/outfit/cloth-rig.ts",
     "src/z3d/outfit/cloth-sim.ts" => "src/z3d/outfit/cloth-sim.ts",
     "src/z3d/outfit/cloth-xpbd.ts" => "src/z3d/outfit/cloth-xpbd.ts",
+    "src/z3d/outfit/cloth-arms.ts" => "src/z3d/outfit/cloth-arms.ts",
     "src/z3d/outfit/cloth-freedom.ts" => "src/z3d/outfit/cloth-freedom.ts",
     "src/z3d/outfit/cloth-draw.ts" => "src/z3d/outfit/cloth-draw.ts",
     "src/z3d/outfit/cloth-draw-choice.ts" => "src/z3d/outfit/cloth-draw-choice.ts",
@@ -160,7 +161,7 @@ pub fn new_game(path: &Path, json: bool) -> Result<u8> {
     crate::skills::write_new_kind(path, &display, crate::skills::Kind::Threejs)?;
     if !json {
         println!("Created {name} at {}: a three.js game (TypeScript, Vite, three.js 0.187).", path.display());
-        println!("Coding agents: AGENTS.md and the z3d-threejs skills (in .agents/skills and .claude/skills).");
+        println!("Coding agents: AGENTS.md, the z3d-threejs skills and the game-making sets (in .agents/skills and .claude/skills).");
     }
     let installed = match node_major() {
         Ok(_) => {

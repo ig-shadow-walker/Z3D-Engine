@@ -52,7 +52,16 @@ pub fn build(options: &Options) -> Result<u8> {
     if crate::bundle::is_bundle(&engine) {
         return Err("Releases are made from the engine's Git checkout, not an installed engine.".into());
     }
-    let uncommitted: Vec<String> = [&engine.root, &engine.bevy_fork]
+    // z3d reads its own skills from the skills repository as tagged for its version: the
+    // checkout beside the engine's is what gets tagged.
+    let skills = engine.root.parent().map(|p| p.join(crate::skill_repo::CHECKOUT)).filter(|d| d.join(".git").exists()).ok_or_else(|| {
+        format!(
+            "The skills repository ({}) isn't checked out beside the engine. z3d reads its own skills from it, tagged \
+             for each release, so a release needs it there.",
+            crate::skill_repo::REPOSITORY
+        )
+    })?;
+    let uncommitted: Vec<String> = [&engine.root, &engine.bevy_fork, &skills]
         .into_iter()
         .filter(|dir| has_uncommitted_changes(dir))
         .map(|dir| dir.display().to_string())
@@ -83,10 +92,7 @@ pub fn build(options: &Options) -> Result<u8> {
     let packed = crate::bundle::pack_bundle(&engine, Some(output.clone()))?;
     let _ = fs::remove_file(output.join(format!("{}.sha256", engine_archive(&version))));
 
-    say(json, "Packing the packs...");
-    // The catalog as published now, so the new one keeps every version already out.
-    let made = crate::packs::release(&engine.root, &version, &output, crate::packs::published_catalog()?)?;
-    say(json, &format!("  {}", if made.is_empty() { "none in packs/".to_string() } else { made.join(", ") }));
+    // Packs are released apart, from their own repository (`z3d pack publish`).
 
     for (computer, triple) in &computers {
         say(json, &format!("Building z3d {version} for {computer}..."));
@@ -102,8 +108,9 @@ pub fn build(options: &Options) -> Result<u8> {
     let sums = write_checksums(&output)?;
 
     let tested = check_programs_run(&output, &computers);
+    let skills_tag = format!("z3d-v{version}");
     if json {
-        emit(json!({ "event": "release_ready", "version": version, "folder": output, "files": sums, "ran": tested }));
+        emit(json!({ "event": "release_ready", "version": version, "folder": output, "files": sums, "ran": tested, "skills_tag": skills_tag, "skills_checkout": skills }));
     } else {
         eprintln!("\nRelease v{version} is ready in {}:", output.display());
         for (name, size) in &sums {
@@ -114,6 +121,8 @@ pub fn build(options: &Options) -> Result<u8> {
         }
         eprintln!("\nTo publish it, tag the engine's commit and upload the folder:");
         eprintln!("  git tag v{version} && git push origin v{version}");
+        eprintln!("Tag the skills repository too: this z3d reads its own skills from that tag (before it's pushed, from the main branch).");
+        eprintln!("  git -C {} tag {skills_tag} && git -C {} push origin {skills_tag}", skills.display(), skills.display());
         eprintln!("  gh release create v{version} --repo {REPOSITORY} --title \"z3d {version}\" {}/*", output.display());
     }
     Ok(0)

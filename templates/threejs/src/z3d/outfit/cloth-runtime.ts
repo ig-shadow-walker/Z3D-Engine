@@ -1,5 +1,6 @@
 import { Bone, BufferAttribute, BufferGeometry, DynamicDrawUsage, Matrix4, Skeleton, SkinnedMesh, Vector3, type Material, type Mesh, type Object3D } from 'three/webgpu'
 import type { OutfitConfig } from './config'
+import { findClothArms, isLowerArm, PROBE, underArms, type ClothArms } from './cloth-arms'
 import { buildClothRig, CARRIED, NEAR, type ClothRig } from './cloth-rig'
 import { solidDirections, solidFromPoints, solidWith, type ClothSim, type Solid } from './cloth-sim'
 import { clothDraw } from './cloth-draw-choice'
@@ -62,6 +63,8 @@ type Worn = {
 type Part = {
   /** z3d: the garment it is a part of (its `mesh`), for `describe`. */
   garment: string
+  /** The body's arms, where this cloth is kept on the body's side of them. */
+  arms: BodyArms | null
   skinned: SkinnedMesh
   preview: SkinnedMesh
   handles: HandleSkeleton
@@ -78,6 +81,9 @@ type Part = {
   /** The garment drawn on the triangles of its handles (`cloth-draw.ts`), or null: skinned to them. */
   smooth: SmoothDraw | null
 }
+
+/** One skeleton's arms, and where their probes are this frame. */
+type BodyArms = { arms: ClothArms; now: Float32Array }
 
 const isSkinned = (node: Object3D | null | undefined): node is SkinnedMesh =>
   Boolean(node && (node as SkinnedMesh).isSkinnedMesh && (node as SkinnedMesh).skeleton)
@@ -389,6 +395,18 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
     return shapes.map((shape, c) => (more[c].length > 0 ? solidWith(shape, more[c]) : shape))
   }
 
+  /* THE ARMS each garment's skeleton has (2026-12-22, `cloth-arms.ts`): read once a skeleton. */
+  const armsOf = new Map<Skeleton, BodyArms | null>()
+  const armsFor = (skeleton: Skeleton) => {
+    let known = armsOf.get(skeleton)
+    if (known === undefined) {
+      const arms = findClothArms(skeleton.bones, metre)
+      known = arms ? { arms, now: new Float32Array(arms.count * PROBE) } : null
+      armsOf.set(skeleton, known)
+    }
+    return known
+  }
+
   /* THE CLOTHS. */
   const parts: Array<Part> = []
   const places = new Float32Array(HANDLES_MOST * 3)
@@ -399,6 +417,15 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
       const source = skinned.geometry
       const skeleton = skinned.skeleton
       const cloth = garment.cloth!
+
+      // The handles the arms stay outside of, by where the bones were as the garment was made.
+      const bodyArms = armsFor(skeleton)
+      const under = bodyArms
+        ? underArms(rig, skeleton.bones, bodyArms.arms, (bone) => {
+            const at = skeleton.bones.indexOf(bone as Bone)
+            return at < 0 ? null : new Vector3().setFromMatrixPosition(m.copy(skeleton.boneInverses[at]).invert())
+          })
+        : null
 
       // The game engines' method (2026-12-17, `cloth-xpbd.ts`), with each handle's painted freedom.
       const sim = createXpbdSim(
@@ -416,6 +443,7 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
         solids,
         unit,
         handleFreedom(rig, freedomOf(source)),
+        bodyArms && under ? { under, solids: Uint8Array.from(solidBones, (bone) => (isLowerArm(bodyArms.arms, bone) ? 1 : 0)), count: bodyArms.arms.count } : null,
       )
       // Where each handle was fitted against each solid: both as the body was bound.
       solidBones.forEach((bone, c) => {
@@ -515,6 +543,7 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
       for (let k = 0; k < rig.shares.length; k += 1) if (rig.shares[k] > 0) used.add(rig.bones[k])
       parts.push({
         garment: garment.mesh,
+        arms: under ? bodyArms : null,
         skinned,
         preview,
         handles,
@@ -547,6 +576,7 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
       solidsNow[c * 16 + 13] += travel.y
       solidsNow[c * 16 + 14] += travel.z
     })
+    for (const entry of armsOf.values()) entry?.arms.read(entry.now, travel)
     for (const part of parts) {
       const { rig, boneTurn, base, carriedTurn } = part
       const e = part.skinned.skeleton.boneMatrices!
@@ -694,7 +724,7 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
     if (options.travel) travel.copy(options.travel)
     carry()
     const ground = groundNow()
-    for (const part of parts) part.sim.reset(part.base, part.carriedTurn, solidsNow, ground)
+    for (const part of parts) part.sim.reset(part.base, part.carriedTurn, solidsNow, ground, part.arms?.now)
     draw()
   }
 
@@ -702,7 +732,7 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
     if (options.travel) travel.copy(options.travel)
     carry()
     const ground = groundNow()
-    for (const part of parts) part.sim.step(delta, part.base, part.carriedTurn, solidsNow, ground)
+    for (const part of parts) part.sim.step(delta, part.base, part.carriedTurn, solidsNow, ground, part.arms?.now)
     draw()
   }
 

@@ -25,6 +25,7 @@ mod rust;
 mod reflection;
 mod settings;
 mod simulator;
+mod skill_repo;
 mod skills;
 mod terrain;
 mod threejs;
@@ -594,9 +595,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// The instructions z3d gives coding agents in this game: AGENTS.md's z3d part and one
-    /// skill per area (in .agents/skills and .claude/skills), and whether they match this z3d.
-    /// `z3d skills update` brings them up to date after upgrading z3d.
+    /// The instructions z3d gives coding agents in this game: AGENTS.md's z3d part, z3d's own
+    /// skill per area (in .agents/skills and .claude/skills) and whether they match this z3d,
+    /// and the skills added from the Zetta skills repository. `z3d skills update` brings them
+    /// up to date; `z3d skills search` and `z3d skills add` get more from the repository.
     Skills {
         #[command(subcommand)]
         action: Option<SkillsAction>,
@@ -799,6 +801,37 @@ struct PhysicsFilterArgs {
 
 #[derive(Subcommand)]
 enum SkillsAction {
+    /// Skills and sets in the Zetta skills repository for this game's kind (both kinds outside
+    /// a game): game-making craft and anyone's sets. Words narrow the list.
+    Search {
+        words: Vec<String>,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add skills, or every skill of a set, from the Zetta skills repository to this game
+    /// (into .agents/skills and .claude/skills). Again: takes a newer version.
+    Add {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Also replace copies changed in the game.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Take skills (or a set's skills) that came from the skills repository out of this game.
+    Remove {
+        #[arg(required = true)]
+        ids: Vec<String>,
+        /// Also remove copies changed in the game.
+        #[arg(long)]
+        force: bool,
+        /// Print one JSON object on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write this z3d's agent instructions and skills into the game. Files changed in the game
     /// since z3d wrote them are kept, unless --force.
     Update {
@@ -1766,13 +1799,17 @@ enum PackAction {
         #[arg(long)]
         json: bool,
     },
-    /// Put new pack versions out without a z3d release: packs the engine checkout's packs (or
-    /// those named) into the newest release's catalog, and prints the upload command. A
-    /// version already out with other contents is refused (raise its version).
+    /// Put new pack versions out: packs the packs repository's packs (or those named) into a
+    /// new packs release with a catalog keeping every version already out, and prints the
+    /// command that creates it. A version already out with other contents is refused (raise
+    /// its version).
     #[command(hide = true)]
     Publish {
         names: Vec<String>,
-        /// Folder to write them to (default: target/pack-publish/v<release>).
+        /// The packs release's tag (default: packs-<today's date>).
+        #[arg(long)]
+        release: Option<String>,
+        /// Folder to write them to (default: target/publish/<tag> in the packs checkout).
         #[arg(long)]
         output: Option<PathBuf>,
         /// Print one JSON object on stdout.
@@ -1896,9 +1933,9 @@ fn main() -> ExitCode {
                 json = as_json;
                 packs::check(&folder, as_json)
             }
-            PackAction::Publish { names, output, json: as_json } => {
+            PackAction::Publish { names, release, output, json: as_json } => {
                 json = as_json;
-                packs::publish(&names, output, as_json)
+                packs::publish(&names, output, release, as_json)
             }
             PackAction::Remove { name, force, json: as_json } => {
                 json = as_json;
@@ -2226,6 +2263,18 @@ fn main() -> ExitCode {
                 json = as_json || inner;
                 skills::command(true, force, json)
             }
+            Some(SkillsAction::Search { words, json: inner }) => {
+                json = as_json || inner;
+                skill_repo::search_command(&words, json)
+            }
+            Some(SkillsAction::Add { ids, force, json: inner }) => {
+                json = as_json || inner;
+                skill_repo::add_command(&ids, force, json)
+            }
+            Some(SkillsAction::Remove { ids, force, json: inner }) => {
+                json = as_json || inner;
+                skill_repo::remove_command(&ids, force, json)
+            }
         },
         Command::Model { file, glb, json: as_json } => {
             json = as_json;
@@ -2502,7 +2551,10 @@ fn new_game(path: &std::path::Path, physics: Option<physics::PhysicsEngine>, loo
     } else {
         println!("Look: {} (z3d.toml's [render] picks it).", look.key());
     }
-    println!("Coding agents: AGENTS.md and {} skills (in .agents/skills and .claude/skills).", skills::SKILLS.len());
+    println!(
+        "Coding agents: AGENTS.md, z3d's skills and the game-making sets {} (in .agents/skills and .claude/skills).",
+        skill_repo::default_sets(skills::Kind::Z3d).join(" and ")
+    );
     if let Some(engine) = physics {
         physics::notices(&physics::PhysicsSettings { engine, ..Default::default() }, false);
         if matches!(engine, physics::PhysicsEngine::Jolt | physics::PhysicsEngine::Physx) {

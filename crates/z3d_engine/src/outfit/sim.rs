@@ -12,7 +12,9 @@
 //!    with how far down the cloth it is; a painted freedom takes that reach down and draws it back.
 //!  - SOLIDS LAST: no handle inside a limb or the trunk (a handle the garment was made inside a solid
 //!    may stay as deep as it was made), out by the side it came in by, with a little friction.
+//!  - ARMS (`arms.rs`, 2026-12-22) round the solids: cloth near a hand stays on the body's side of it.
 
+use super::arms::{PROBE, UnderArms};
 use super::rig::ClothRig;
 
 /// How a cloth behaves: the config's fabric (each 0–1), in the scene's measure.
@@ -147,6 +149,14 @@ const AIR: f64 = 0.15;
 /// How far outside a solid cloth stays (metres), and how much sliding a touch takes at friction 1.
 const CLEAR: f64 = 0.012;
 const GRIP: f64 = 0.6;
+/// Cloth further out of the body than an arm by this much (metres) isn't what lies over it: with a hand
+/// on a crossed knee, "out" there points at the other hip.
+const ARM_BEYOND: f64 = 0.15;
+/// The most an arm moves cloth in one small step (metres): cloth it takes hold of comes under it over a
+/// frame or two, never in a jump.
+const ARM_PUSH: f64 = 0.01;
+/// A hand may press cloth this far (metres) into a solid: a hull is fuller than the body in its hollows.
+const ARM_GIVE: f64 = 0.02;
 /// A frame in which the body jumps further than this (metres) starts the cloth again.
 const JUMP: f64 = 0.75;
 /// Passes finding each handle's turn from its neighbours.
@@ -322,11 +332,21 @@ pub struct XpbdSim {
     unit: f64,
     scale: f64,
     freedom: Option<Vec<f32>>,
+    spacing: f64,
+    depth: Vec<f32>,
+    /// The arms, their probes at the frame's start and in this small step, and the free handles they
+    /// stay outside of.
+    arms: Option<UnderArms>,
+    arms_before: Vec<f32>,
+    arms_step: Vec<f32>,
+    under_arms: Vec<u32>,
 }
 
 impl XpbdSim {
-    pub fn new(rig: &ClothRig, feel: &ClothFeel, shapes: Vec<Solid>, unit: f64, freedom: Option<Vec<f32>>) -> XpbdSim {
+    /// `arms`: the arms, for a garment they're kept out of.
+    pub fn new(rig: &ClothRig, feel: &ClothFeel, shapes: Vec<Solid>, unit: f64, freedom: Option<Vec<f32>>, arms: Option<UnderArms>) -> XpbdSim {
         let count = rig.count;
+        let probes = arms.as_ref().map_or(0, |a| a.count);
         let mut turn = vec![0f32; count * 4];
         for n in 0..count {
             turn[n * 4 + 3] = 1.0;
@@ -405,6 +425,12 @@ impl XpbdSim {
             unit,
             scale: unit,
             freedom,
+            spacing: rig.spacing,
+            depth: rig.depth.clone(),
+            arms_before: vec![0.0; probes * PROBE],
+            arms_step: vec![0.0; probes * PROBE],
+            under_arms: arms.as_ref().map_or_else(Vec::new, |a| (0..count as u32).filter(|n| a.under[*n as usize] == 1 && rig.held[*n as usize] == 0).collect()),
+            arms,
         }
     }
 
@@ -433,7 +459,6 @@ impl XpbdSim {
     /// Out of every solid, by the side it came in by; and above the ground.
     fn push_out_of_solids(&mut self, which: Solids, ground: Option<f64>) {
         let count = self.count;
-        self.touched.fill(0);
         let came_any = !matches!(which, Solids::Reset);
         if came_any {
             for n in 0..count {
@@ -467,8 +492,10 @@ impl XpbdSim {
             let clear = (CLEAR * self.metre) / s;
             let ball = (shape.radius + clear) * s;
             let inv = 1.0 / (s * s);
+            // An arm's own solid: the handles the arms are kept outside of leave it alone.
+            let of_arm = self.arms.as_ref().filter(|a| a.solids[c] == 1).map(|a| &a.under);
             for n in 0..count {
-                if self.held[n] != 0 {
+                if self.held[n] != 0 || of_arm.is_some_and(|under| under[n] != 0) {
                     continue;
                 }
                 let (px, py, pz) = (self.at[n * 3] as f64, self.at[n * 3 + 1] as f64, self.at[n * 3 + 2] as f64);
@@ -533,6 +560,39 @@ impl XpbdSim {
                     self.at[n * 3 + 1] = floor as f32;
                     self.touched[n] = 1;
                 }
+            }
+        }
+    }
+
+    /// THE ARMS: cloth near a probe is no further out of the body than the probe's inner side. The bound
+    /// is a bowl round the way out (lowest at the probe, rising as the square of how far to the side), so
+    /// it takes hold of nothing suddenly, and it's as wide as the handles are apart. `push`: the most a
+    /// probe moves a handle.
+    fn keep_under_arms(&mut self, push: f64) {
+        let wide = self.spacing * self.scale;
+        let beyond = ARM_BEYOND * self.metre;
+        for probe in self.arms_step.chunks_exact(PROBE) {
+            let [px, py, pz, dx, dy, dz, radius] = std::array::from_fn(|i| probe[i] as f64);
+            let least = radius + CLEAR * self.metre;
+            for &n in &self.under_arms {
+                let i = n as usize * 3;
+                let (vx, vy, vz) = (self.at[i] as f64 - px, self.at[i + 1] as f64 - py, self.at[i + 2] as f64 - pz);
+                let out = vx * dx + vy * dy + vz * dz;
+                let thick = least + self.depth[n as usize] as f64 * self.scale;
+                // Under the bowl's lowest point already, or so far out that it isn't this arm's to press.
+                if out <= -thick || out > beyond {
+                    continue;
+                }
+                let aside = vx * vx + vy * vy + vz * vz - out * out;
+                let most = aside / (2.0 * thick.max(wide)) - thick;
+                if out <= most {
+                    continue;
+                }
+                let back = push.min(out - most);
+                self.at[i] = (self.at[i] as f64 - dx * back) as f32;
+                self.at[i + 1] = (self.at[i + 1] as f64 - dy * back) as f32;
+                self.at[i + 2] = (self.at[i + 2] as f64 - dz * back) as f32;
+                self.touched[n as usize] = 1;
             }
         }
     }
@@ -631,8 +691,12 @@ impl XpbdSim {
             }
         }
 
-        // SOLIDS, last: they win.
+        // THE ARMS, then the SOLIDS: cloth pressed by a hand stops at the skin, give or take a hull's
+        // hollows.
+        self.touched.fill(0);
+        self.keep_under_arms(ARM_PUSH * self.metre);
         self.push_out_of_solids(Solids::Step, ground);
+        self.keep_under_arms(ARM_GIVE * self.metre);
 
         // Speeds from where each went; a touch takes some of its sliding against the body.
         for n in 0..count {
@@ -714,8 +778,8 @@ impl XpbdSim {
         }
     }
 
-    /// Puts the cloth on the body, hanging and still.
-    pub fn reset(&mut self, base: &[f32], solids: &[f32], ground: Option<f64>) {
+    /// Puts the cloth on the body, hanging and still. `arms`: as [`XpbdSim::step`].
+    pub fn reset(&mut self, base: &[f32], solids: &[f32], ground: Option<f64>, arms: Option<&[f32]>) {
         self.scale = self.scale_now(base);
         self.at.copy_from_slice(base);
         self.prev.copy_from_slice(base);
@@ -726,16 +790,28 @@ impl XpbdSim {
         for q in self.turn.chunks_exact_mut(4) {
             q.copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
         }
+        let arms = arms.filter(|_| !self.arms_step.is_empty());
+        if let Some(arms) = arms {
+            self.arms_before.copy_from_slice(arms);
+            self.arms_step.copy_from_slice(arms);
+            self.keep_under_arms(f64::INFINITY);
+        }
         self.push_out_of_solids(Solids::Reset, ground);
+        if arms.is_some() {
+            self.keep_under_arms(ARM_GIVE * self.metre);
+            // Where it's put is where it starts: no speed from being put there.
+            self.prev.copy_from_slice(&self.at);
+        }
         self.started = true;
     }
 
     /// Advances the cloth `dt` seconds to a new pose. `base`: where the bones carry each handle now;
     /// `solids`: each solid's own-space-to-scene matrix now (sixteen each, column-major); `ground`:
-    /// how high the ground is, if anywhere.
-    pub fn step(&mut self, dt: f64, base: &[f32], solids: &[f32], ground: Option<f64>) {
+    /// how high the ground is, if anywhere; `arms`: the arms' probes now (`ClothArms::read`), where the
+    /// cloth was made with them.
+    pub fn step(&mut self, dt: f64, base: &[f32], solids: &[f32], ground: Option<f64>, arms: Option<&[f32]>) {
         if !self.started {
-            self.reset(base, solids, ground);
+            self.reset(base, solids, ground, arms);
             return;
         }
         if dt.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
@@ -746,7 +822,7 @@ impl XpbdSim {
             jumped = jumped.max((base[i] as f64 - self.base_before[i] as f64).powi(2) + (base[i + 1] as f64 - self.base_before[i + 1] as f64).powi(2) + (base[i + 2] as f64 - self.base_before[i + 2] as f64).powi(2));
         }
         if jumped.sqrt() > JUMP * self.metre {
-            self.reset(base, solids, ground);
+            self.reset(base, solids, ground, arms);
             return;
         }
         self.scale = self.scale_now(base);
@@ -772,10 +848,18 @@ impl XpbdSim {
             for i in 0..solid_len {
                 self.solids_step[i] = (self.solids_before[i] as f64 + (solids[i] as f64 - self.solids_before[i] as f64) * t) as f32;
             }
+            if let Some(arms) = arms {
+                for (step, (before, now)) in self.arms_step.iter_mut().zip(self.arms_before.iter().zip(arms)) {
+                    *step = (*before as f64 + (*now as f64 - *before as f64) * t) as f32;
+                }
+            }
             self.substep(h, ground);
         }
         self.base_before.copy_from_slice(base);
         self.solids_before.copy_from_slice(&solids[..solid_len]);
+        if let Some(arms) = arms.filter(|_| !self.arms_before.is_empty()) {
+            self.arms_before.copy_from_slice(arms);
+        }
         self.turn_all(base);
     }
 }
@@ -827,10 +911,10 @@ mod tests {
     #[test]
     fn still_cloth_stays_where_the_body_carries_it() {
         let (rig, base) = hanging_sheet();
-        let mut sim = XpbdSim::new(&rig, &feel(), Vec::new(), 1.0, None);
-        sim.reset(&base, &[], None);
+        let mut sim = XpbdSim::new(&rig, &feel(), Vec::new(), 1.0, None, None);
+        sim.reset(&base, &[], None, None);
         for _ in 0..120 {
-            sim.step(1.0 / 60.0, &base, &[], None);
+            sim.step(1.0 / 60.0, &base, &[], None, None);
         }
         // Gravity pulls, the anchor holds: nothing drifts further than its reach.
         for n in 0..rig.count {
@@ -852,7 +936,7 @@ mod tests {
             ball.extend([d[i * 3] as f64 * 0.06, d[i * 3 + 1] as f64 * 0.06, d[i * 3 + 2] as f64 * 0.06]);
         }
         let shape = solid_from_points(&ball, &directions, 0.0);
-        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape.clone()], 1.0, None);
+        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape.clone()], 1.0, None, None);
         let mut at = identity();
         at[12] = 0.0;
         at[13] = 0.85;
@@ -860,10 +944,10 @@ mod tests {
         // Fitted where it starts: well outside.
         let places: Vec<f32> = (0..rig.count).flat_map(|n| [rig.rest[n * 3], rig.rest[n * 3 + 1] - 0.85, rig.rest[n * 3 + 2] - 0.3]).collect();
         sim.fit(0, &places);
-        sim.reset(&base, &at, None);
+        sim.reset(&base, &at, None, None);
         for frame in 0..90 {
             at[14] = 0.3 - 0.4 * (frame as f32 / 60.0).min(1.0);
-            sim.step(1.0 / 60.0, &base, &at, None);
+            sim.step(1.0 / 60.0, &base, &at, None, None);
         }
         // No free handle is inside the ball (its sides, less what it may stand in by).
         for n in 0..rig.count {
@@ -886,19 +970,257 @@ mod tests {
         let d200 = solid_directions(200);
         let ball: Vec<f64> = (0..200).flat_map(|i| [d200[i * 3] as f64 * 0.06, d200[i * 3 + 1] as f64 * 0.06, d200[i * 3 + 2] as f64 * 0.06]).collect();
         let shape = solid_from_points(&ball, &directions, 0.0);
-        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape], 1.0, None);
+        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape], 1.0, None, None);
         let mut at = identity();
         at[13] = 0.85;
         at[14] = 0.3;
         let places: Vec<f32> = (0..rig.count).flat_map(|n| [rig.rest[n * 3], (rig.rest[n * 3 + 1] as f64 - 0.85) as f32, (rig.rest[n * 3 + 2] as f64 - 0.3) as f32]).collect();
         sim.fit(0, &places);
-        sim.reset(&base, &at, None);
+        sim.reset(&base, &at, None, None);
         for frame in 0..90 {
             at[14] = (0.3 - 0.4 * (frame as f64 / 60.0).min(1.0)) as f32;
-            sim.step(1.0 / 60.0, &base, &at, None);
+            sim.step(1.0 / 60.0, &base, &at, None, None);
         }
         let out = serde_json::json!({ "count": rig.count, "held": rig.held, "edges": rig.edges, "along": rig.along, "anchor": rig.anchor, "near": rig.near, "weights": rig.weights, "at": sim.at, "turn": sim.turn });
         std::fs::write(path, out.to_string()).unwrap();
+    }
+
+    /// The frontend's sheet: 7 × 7 handles 0.1 apart in the x-y plane, its top row held.
+    const SIDE: usize = 7;
+    const ALL: usize = SIDE * SIDE;
+    const GAP: f64 = 0.1;
+
+    fn sheet() -> ClothRig {
+        let mut rig = ClothRig { count: ALL, bones: vec![0; ALL * 4], shares: vec![0.0; ALL * 4], depth: vec![0.0; ALL], hang: vec![0.0; ALL], spacing: GAP, ..ClothRig::default() };
+        for n in 0..ALL {
+            let (row, col) = (n / SIDE, n % SIDE);
+            rig.rest.extend([(col as f64 * GAP) as f32, (1.0 - row as f64 * GAP) as f32, 0.0]);
+            rig.held.push(u8::from(row == 0));
+            rig.along.push((row as f64 * GAP) as f32);
+            rig.anchor.push(if row == 0 { -1 } else { col as i32 });
+            rig.parent.push(if row == 0 { -1 } else { (n - SIDE) as i32 });
+            if col + 1 < SIDE {
+                rig.edges.extend([n as u32, n as u32 + 1]);
+            }
+            if row + 1 < SIDE {
+                rig.edges.extend([n as u32, (n + SIDE) as u32]);
+            }
+            if row > 0 {
+                rig.order.push(n as u32);
+            }
+        }
+        rig
+    }
+
+    /// An arm of one probe, out of the body along +z.
+    fn probe(x: f64, y: f64, z: f64) -> [f32; 7] {
+        [x as f32, y as f32, z as f32, 0.0, 0.0, 1.0, 0.02]
+    }
+
+    fn cuboid(half: [f64; 3]) -> Solid {
+        let [x, y, z] = half.map(|v| v as f32);
+        Solid {
+            directions: vec![1., 0., 0., -1., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 1., 0., 0., -1.],
+            reach: vec![x, x, y, y, z, z],
+            centre: [0.0; 3],
+            radius: (half[0].powi(2) + half[1].powi(2) + half[2].powi(2)).sqrt(),
+        }
+    }
+
+    /// Runs the sheet with an arm going from `from` to `arm` over a third of a second; the most any
+    /// handle moved in one frame comes back too.
+    fn with_arm(arm: [f32; 7], from: [f32; 7], over: usize, frames: usize, solid: Option<(Solid, [f32; 3], u8)>) -> (XpbdSim, ClothRig, f32) {
+        let rig = sheet();
+        let feel = ClothFeel { stiffness: 0.9, damping: 0.3, friction: 0.5, ..feel() };
+        let mut at = Vec::new();
+        let mut of_arm = Vec::new();
+        let mut shapes = Vec::new();
+        if let Some((shape, place, arms)) = solid {
+            at.extend(identity());
+            at[12..15].copy_from_slice(&place);
+            shapes.push(shape);
+            of_arm.push(arms);
+        }
+        let solids = shapes.len();
+        let mut sim = XpbdSim::new(&rig, &feel, shapes, 1.0, None, Some(UnderArms { under: vec![1; ALL], solids: of_arm, count: 1 }));
+        for c in 0..solids {
+            sim.fit(c, &[9.0; ALL * 3]);
+        }
+        sim.reset(&rig.rest, &at, None, Some(&from));
+        let mut most = 0f32;
+        for f in 1..=frames {
+            let t = (f as f32 / over as f32).min(1.0);
+            let now: [f32; 7] = std::array::from_fn(|i| from[i] + (arm[i] - from[i]) * t);
+            let before = sim.at.clone();
+            sim.step(1.0 / 60.0, &rig.rest, &at, None, Some(&now));
+            most = most.max(furthest(&sim.at, &before));
+        }
+        (sim, rig, most)
+    }
+
+    fn furthest(a: &[f32], b: &[f32]) -> f32 {
+        a.chunks_exact(3).zip(b.chunks_exact(3)).map(|(a, b)| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()).fold(0.0, f32::max)
+    }
+
+    /// How far out the sheet is at a place between four handles: where a finger would come through.
+    fn between(at: &[f32], row: usize, col: usize) -> f32 {
+        [0, 1, SIDE, SIDE + 1].iter().map(|k| at[(row * SIDE + col + k) * 3 + 2]).sum::<f32>() / 4.0
+    }
+
+    #[test]
+    fn cloth_stays_on_the_bodys_side_of_a_hand() {
+        // A finger that comes in between two handles, and a hand the cloth began over.
+        let (sim, ..) = with_arm(probe(0.35, 0.65, -0.08), probe(0.35, 0.65, 0.1), 20, 60, None);
+        assert!(between(&sim.at, 3, 3) < -0.08);
+        let (sim, ..) = with_arm(probe(0.35, 0.65, -0.06), probe(0.35, 0.65, -0.06), 20, 40, None);
+        assert!(between(&sim.at, 3, 3) < -0.06);
+    }
+
+    #[test]
+    fn an_arm_takes_hold_of_cloth_without_a_jump() {
+        // Suddenly behind the sheet: under it within a few frames, none of them a leap.
+        let (sim, _, most) = with_arm(probe(0.35, 0.65, -0.08), probe(0.35, 0.65, 1.0), 1, 30, None);
+        assert!(between(&sim.at, 3, 3) < -0.08);
+        assert!(most < 0.08, "{most}");
+    }
+
+    #[test]
+    fn an_arm_leaves_far_cloth_and_cloth_beside_it_alone() {
+        for arm in [probe(0.3, 0.6, -0.4), probe(0.9, 0.6, -0.05)] {
+            let (sim, rig, _) = with_arm(arm, arm, 20, 30, None);
+            assert!(furthest(&sim.at, &rig.rest) < 0.02);
+        }
+    }
+
+    #[test]
+    fn an_arm_presses_cloth_only_a_little_way_into_the_body() {
+        let body = (cuboid([1.0, 1.0, 0.1]), [0.35, 0.65, -0.13], 0);
+        let (sim, ..) = with_arm(probe(0.35, 0.65, -0.2), probe(0.35, 0.65, 0.05), 20, 60, Some(body));
+        assert!((SIDE..ALL).all(|n| sim.at[n * 3 + 2] > -0.03 - 0.02 - 1e-4));
+    }
+
+    #[test]
+    fn an_arms_own_solid_doesnt_push_the_cloth_under_it() {
+        // It lies behind the sheet and reaches through it: as a solid it would push the sheet out, over itself.
+        let arm = probe(0.35, 0.65, -0.05);
+        let (sim, ..) = with_arm(arm, arm, 20, 30, Some((cuboid([0.05, 0.05, 0.08]), [0.35, 0.65, -0.05], 1)));
+        assert!(between(&sim.at, 3, 3) < -0.05);
+    }
+
+    /// Replays a run recorded from the three.js template's outfit runtime (`run.json` and `run.bin` in the
+    /// folder `Z3D_OUTFIT_RUN`: the skeleton and each solver as it was made, then every call's numbers and
+    /// what came of it) through this solver and `arms.rs`, and says how far apart the two ever are.
+    #[test]
+    #[ignore = "needs a recorded run; run by hand"]
+    fn replay_a_run_recorded_from_three_js() {
+        use super::super::arms::{self, Nodes};
+        use serde_json::Value;
+        let Ok(folder) = std::env::var("Z3D_OUTFIT_RUN") else { return };
+        let run: Value = serde_json::from_slice(&std::fs::read(format!("{folder}/run.json")).unwrap()).unwrap();
+        let num = |v: &Value| v.as_f64().unwrap_or(f64::INFINITY);
+        let nums = |v: &Value| v.as_array().unwrap().iter().map(num).collect::<Vec<f64>>();
+        let floats = |v: &Value| nums(v).into_iter().map(|v| v as f32).collect::<Vec<f32>>();
+        let bytes = |v: &Value| nums(v).into_iter().map(|v| v as u8).collect::<Vec<u8>>();
+        let node = |v: f64| (v >= 0.0).then_some(v as usize);
+
+        // THE ARMS, found from the names alone.
+        let names: Vec<&str> = run["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+        let parents = nums(&run["parents"]).into_iter().map(node).collect();
+        let bone = run["bone"].as_array().unwrap().iter().map(|b| b.as_bool().unwrap()).collect();
+        let nodes = Nodes::new(names.iter().copied(), parents, bone);
+        let joints: Vec<Option<usize>> = nums(&run["joints"]).into_iter().map(node).collect();
+        let place = |places: &[f64], n: usize| [places[n * 3], places[n * 3 + 1], places[n * 3 + 2]];
+        let built = nums(&run["built"]);
+        let first = &run["sims"][0];
+        let found = arms::find(&nodes, &joints, &|n| place(&built, n), num(&first["feel"]["metre"])).unwrap();
+        let rest_of = |n: usize| {
+            let at = joints.iter().position(|j| *j == Some(n))?;
+            let m: [f64; 16] = nums(&run["inverses"][at]).try_into().unwrap();
+            Some(bevy::math::DMat4::from_cols_array(&m).inverse().w_axis.truncate().to_array())
+        };
+
+        let mut sims: Vec<(XpbdSim, usize)> = Vec::new();
+        for made in run["sims"].as_array().unwrap() {
+            let (r, f) = (&made["rig"], &made["feel"]);
+            let ints = |k: &str| nums(&r[k]);
+            let rig = ClothRig {
+                count: num(&r["count"]) as usize,
+                rest: floats(&r["rest"]),
+                bones: ints("bones").into_iter().map(|v| v as u16).collect(),
+                shares: floats(&r["shares"]),
+                held: bytes(&r["held"]),
+                edges: ints("edges").into_iter().map(|v| v as u32).collect(),
+                along: floats(&r["along"]),
+                anchor: ints("anchor").into_iter().map(|v| v as i32).collect(),
+                parent: ints("parent").into_iter().map(|v| v as i32).collect(),
+                order: ints("order").into_iter().map(|v| v as u32).collect(),
+                depth: floats(&r["depth"]),
+                hang: floats(&r["hang"]),
+                spacing: num(&r["spacing"]),
+                ..ClothRig::default()
+            };
+            let feel = ClothFeel {
+                metre: num(&f["metre"]),
+                stiffness: num(&f["stiffness"]),
+                bending: num(&f["bending"]),
+                damping: num(&f["damping"]),
+                friction: num(&f["friction"]),
+                gravity: num(&f["gravity"]),
+                g: num(&f["g"]),
+                max_distance: num(&f["maxDistance"]),
+            };
+            let shapes: Vec<Solid> = made["solids"].as_array().unwrap().iter().map(|s| Solid { directions: floats(&s["directions"]), reach: floats(&s["reach"]), centre: nums(&s["centre"]).try_into().unwrap(), radius: num(&s["radius"]) }).collect();
+            let under = found.under(&rig, &joints, &rest_of);
+            assert_eq!(under, made["arms"].is_object().then(|| bytes(&made["arms"]["under"])), "the handles under the arms");
+            let arms = under.map(|under| UnderArms { under, solids: bytes(&made["arms"]["solids"]), count: found.count });
+            assert_eq!(arms.as_ref().map(|a| a.count as u64), made["arms"]["count"].as_u64(), "how many probes");
+            let solids = shapes.len();
+            let freedom = made["freedom"].is_array().then(|| floats(&made["freedom"]));
+            let mut sim = XpbdSim::new(&rig, &feel, shapes, num(&made["unit"]), freedom, arms);
+            for (c, places) in made["fits"].as_array().unwrap().iter().enumerate() {
+                sim.fit(c, &floats(places));
+            }
+            sims.push((sim, solids));
+        }
+
+        let raw = std::fs::read(format!("{folder}/run.bin")).unwrap();
+        let mut raw = raw.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().unwrap()));
+        let mut take = |n: usize| raw.by_ref().take(n).collect::<Vec<f64>>();
+        let single = |v: Vec<f64>| v.into_iter().map(|v| v as f32).collect::<Vec<f32>>();
+        let gap = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        let (mut events, mut resets, mut probes_off, mut at_off, mut turn_off) = (0, 0, 0f32, 0f32, 0f32);
+        loop {
+            let head = take(4);
+            let [id, kind, dt, ground] = head[..] else { break };
+            let (sim, solids) = &mut sims[id as usize];
+            let places = take(names.len() * 3);
+            let base = single(take(sim.count * 3));
+            let solids_now = single(take(*solids * 16));
+            let probes = sim.arms.as_ref().map(|a| a.count * PROBE);
+            let theirs = probes.map(|n| single(take(n)));
+            let (at, turn) = (single(take(sim.count * 3)), single(take(sim.count * 4)));
+            // The probes as `arms.rs` reads them, and the solver run on those.
+            let ours = probes.map(|n| {
+                let mut now = vec![0f32; n];
+                found.read(&nodes, &|n| place(&places, n), &mut now);
+                now
+            });
+            if let (Some(ours), Some(theirs)) = (&ours, &theirs) {
+                probes_off = probes_off.max(gap(ours, theirs));
+            }
+            let ground = ground.is_finite().then_some(ground);
+            if kind == 0.0 {
+                resets += 1;
+                sim.reset(&base, &solids_now, ground, ours.as_deref());
+            } else {
+                sim.step(dt, &base, &solids_now, ground, ours.as_deref());
+            }
+            events += 1;
+            at_off = at_off.max(gap(&sim.at, &at));
+            turn_off = turn_off.max(gap(&sim.turn, &turn));
+        }
+        println!("{events} calls ({resets} resets): probes {probes_off:e} apart at most, handles {at_off:e} m, turns {turn_off:e}");
+        assert!(events > 0 && probes_off < 1e-5 && at_off < 1e-3, "the two solvers have come apart");
     }
 
     #[test]

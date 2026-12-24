@@ -1,3 +1,4 @@
+import { PROBE } from './cloth-arms'
 import { freedomPull } from './cloth-freedom'
 import type { ClothRig } from './cloth-rig'
 import type { ClothFeel, ClothSim, Solid } from './cloth-sim'
@@ -57,6 +58,18 @@ const AIR = 0.15
 /** How far outside a solid cloth stays (metres), and how much of its sliding a touch takes at friction 1. */
 const CLEAR = 0.012
 const GRIP = 0.6
+/**
+ * Cloth further out of the body than an arm by this much (metres) is not what lies over it: with a hand on a
+ * crossed knee, "out" there points at the other hip, and the robe behind it was pulled through the body.
+ */
+const ARM_BEYOND = 0.15
+/** The most an arm moves cloth in one small step (metres): cloth it takes hold of comes under it over a frame or two, never in a jump. */
+const ARM_PUSH = 0.01
+/**
+ * A hand may press cloth this far (metres) into a solid. A solid is a convex hull, fuller than the body in
+ * its hollows: a hand lying in one was outside the skin and inside the hull, and the cloth stood off over it.
+ */
+const ARM_GIVE = 0.02
 /** A frame in which the body jumps further than this (metres) starts the cloth again: a cut, not motion. */
 const JUMP = 0.75
 /** Passes finding each handle's turn from its neighbours. */
@@ -69,6 +82,8 @@ export function createXpbdSim(
   unit: number,
   /** Each handle's painted freedom, 0–1 (`cloth-freedom.ts`): that share of its reach. Null: all of it. */
   freedom: Float32Array | null = null,
+  /** The arms (`cloth-arms.ts`): the handles they stay outside of, and the solids that are theirs, which those handles then leave alone. */
+  arms: { under: Uint8Array; solids: Uint8Array; count: number } | null = null,
 ): ClothSim {
   const count = rig.count
   const metre = feel.metre
@@ -233,7 +248,6 @@ export function createXpbdSim(
    * says which face it came in by; it goes out by that one. Without a start (a reset), the nearest.
    */
   const pushOutOfSolids = (solids: Float32Array, before: Float32Array | null, ground: number | undefined) => {
-    touched.fill(0)
     if (before) {
       for (let n = 0; n < count; n += 1) {
         const i = n * 3
@@ -256,8 +270,9 @@ export function createXpbdSim(
       const clear = (CLEAR * metre) / s
       const ball = (shape.radius + clear) * s
       const inv = 1 / (s * s)
+      const ofArm = arms !== null && arms.solids[c] === 1
       for (let n = 0; n < count; n += 1) {
-        if (held[n]) continue
+        if (held[n] || (ofArm && arms.under[n])) continue
         const px = at[n * 3]
         const py = at[n * 3 + 1]
         const pz = at[n * 3 + 2]
@@ -330,6 +345,48 @@ export function createXpbdSim(
           at[n * 3 + 1] = floor
           touched[n] = 1
         }
+      }
+    }
+  }
+
+  /*
+   * THE ARMS (`cloth-arms.ts`): cloth near a probe is no further out of the body than the probe's inner
+   * side. The bound is a bowl round the way out — lowest at the probe, rising as the square of how far to
+   * the side — so it takes hold of nothing suddenly, and it is as wide as the handles are apart.
+   */
+  const probes = arms ? arms.count : 0
+  const armsBefore = new Float32Array(probes * PROBE)
+  const armsStep = new Float32Array(probes * PROBE)
+  const underArms = arms ? Uint32Array.from({ length: count }, (_, n) => n).filter((n) => arms.under[n] === 1 && !held[n]) : new Uint32Array(0)
+  const keepUnderArms = (push: number) => {
+    const wide = rig.spacing * scale
+    const beyond = ARM_BEYOND * metre
+    for (let c = 0; c < probes; c += 1) {
+      const o = c * PROBE
+      const px = armsStep[o]
+      const py = armsStep[o + 1]
+      const pz = armsStep[o + 2]
+      const dx = armsStep[o + 3]
+      const dy = armsStep[o + 4]
+      const dz = armsStep[o + 5]
+      const least = armsStep[o + 6] + CLEAR * metre
+      for (let u = 0; u < underArms.length; u += 1) {
+        const i = underArms[u] * 3
+        const vx = at[i] - px
+        const vy = at[i + 1] - py
+        const vz = at[i + 2] - pz
+        const out = vx * dx + vy * dy + vz * dz
+        const thick = least + rig.depth[underArms[u]] * scale
+        // Under the bowl's lowest point already, or so far out that it is not this arm's to press.
+        if (out <= -thick || out > beyond) continue
+        const aside = vx * vx + vy * vy + vz * vz - out * out
+        const most = aside / (2 * Math.max(thick, wide)) - thick
+        if (out <= most) continue
+        const back = Math.min(push, out - most)
+        at[i] -= dx * back
+        at[i + 1] -= dy * back
+        at[i + 2] -= dz * back
+        touched[underArms[u]] = 1
       }
     }
   }
@@ -426,8 +483,11 @@ export function createXpbdSim(
       if (Number.isFinite(reach)) clampWithin(at, i, toBase[i], toBase[i + 1], toBase[i + 2], reach)
     }
 
-    // SOLIDS, last: they win.
+    // THE ARMS, then the SOLIDS: cloth pressed by a hand stops at the skin, give or take a hull's hollows.
+    touched.fill(0)
+    if (probes > 0) keepUnderArms(ARM_PUSH * metre)
     pushOutOfSolids(solids, solidsFrom, ground)
+    if (probes > 0) keepUnderArms(ARM_GIVE * metre)
 
     // Speeds from where each went; a touch takes some of its sliding against the body.
     for (let n = 0; n < count; n += 1) {
@@ -534,7 +594,7 @@ export function createXpbdSim(
     }
   }
 
-  const reset = (base: Float32Array, _turned: Float32Array, solids: Float32Array, ground?: number) => {
+  const reset = (base: Float32Array, _turned: Float32Array, solids: Float32Array, ground?: number, armsNow?: Float32Array) => {
     scale = scaleNow(base)
     at.set(base)
     prev.set(base)
@@ -547,13 +607,23 @@ export function createXpbdSim(
       turn[n * 4 + 2] = 0
       turn[n * 4 + 3] = 1
     }
+    if (armsNow && probes > 0) {
+      armsBefore.set(armsNow)
+      armsStep.set(armsNow)
+      keepUnderArms(Infinity)
+    }
     pushOutOfSolids(solids, null, ground)
+    if (armsNow && probes > 0) {
+      keepUnderArms(ARM_GIVE * metre)
+      // Where it is put is where it starts: no speed from being put there.
+      prev.set(at)
+    }
     started = true
   }
 
-  const step = (dt: number, base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number) => {
+  const step = (dt: number, base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number, armsNow?: Float32Array) => {
     if (!started) {
-      reset(base, turned, solids, ground)
+      reset(base, turned, solids, ground, armsNow)
       return
     }
     // A frame with no time in it (a paused clip, two frames in one tick) moves nothing.
@@ -563,7 +633,7 @@ export function createXpbdSim(
       jumped = Math.max(jumped, (base[i] - baseBefore[i]) ** 2 + (base[i + 1] - baseBefore[i + 1]) ** 2 + (base[i + 2] - baseBefore[i + 2]) ** 2)
     }
     if (Math.sqrt(jumped) > JUMP * metre) {
-      reset(base, turned, solids, ground)
+      reset(base, turned, solids, ground, armsNow)
       return
     }
     scale = scaleNow(base)
@@ -580,10 +650,12 @@ export function createXpbdSim(
       // A frame's turn is a few degrees: the matrices blended part by part are near enough a turn and a scale.
       solidsStepBefore.set(k === 1 ? solidsBefore : solidsStep)
       for (let i = 0; i < solidCount * 16; i += 1) solidsStep[i] = solidsBefore[i] + (solids[i] - solidsBefore[i]) * t
+      if (armsNow) for (let i = 0; i < probes * PROBE; i += 1) armsStep[i] = armsBefore[i] + (armsNow[i] - armsBefore[i]) * t
       substep(h, baseStepBefore, baseNow, solidsStepBefore, solidsStep, ground)
     }
     baseBefore.set(base)
     solidsBefore.set(solids.subarray(0, solidCount * 16))
+    if (armsNow) armsBefore.set(armsNow)
     turnAll(base)
   }
 

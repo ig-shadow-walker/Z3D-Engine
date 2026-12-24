@@ -57,11 +57,12 @@ export type ClothSim = {
    * numbers each); `turned`: how the bones have turned each handle from the way it rests (a unit
    * quaternion each: x, y, z, w); `solids`: each solid's own-space-to-scene matrix now (sixteen numbers
    * each, column-major; a turn and one scale, as a bone's is); `ground`: how high the ground is in the
-   * scene (the cloth does not hang below it), left out where there is none.
+   * scene (the cloth does not hang below it), left out where there is none; `arms`: the arms' probes now
+   * (`cloth-arms.ts`), left out where the cloth was made without them.
    */
-  step: (dt: number, base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number) => void
+  step: (dt: number, base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number, arms?: Float32Array) => void
   /** Puts the cloth on the body, hanging and still. */
-  reset: (base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number) => void
+  reset: (base: Float32Array, turned: Float32Array, solids: Float32Array, ground?: number, arms?: Float32Array) => void
 }
 
 /** Directions spread evenly over a sphere: the sides a solid's shape is cut with. */

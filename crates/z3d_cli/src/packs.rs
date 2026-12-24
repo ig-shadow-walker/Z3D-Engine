@@ -1,7 +1,7 @@
 //! Packs: optional add-ons for z3d games (effects, systems, assets and the skills that teach
 //! them), downloaded only when a person picks them and built only into games that list them.
 //!
-//! A pack is a folder (see packs/README.md in the engine's checkout):
+//! A pack is a folder (see README.md in the packs repository, ig-shadow-walker/Z3D-Engine-Packs):
 //!
 //! ```text
 //! <name>/
@@ -22,10 +22,11 @@
 //! adds each crate's plugin. Copied files that someone changed are kept, unless `--force`.
 //!
 //! Packs on this computer live in `~/.z3d/packs/<name>/<version>/`. They come from the
-//! catalog (`packs.toml` in z3d's newest release, with each pack's archive and checksum),
-//! from a folder of pack folders (`Z3D_PACKS_DIR`, or `packs/` in the engine's checkout when
-//! z3d was built from it, unless `Z3D_RELEASES_URL` points at a release to try), or from an
-//! archive (`z3d pack install <file or URL>`).
+//! catalog (`packs.toml` in the packs repository's newest release, with each pack's archive
+//! and checksum in the release it came out in), from a folder of pack folders
+//! (`Z3D_PACKS_DIR`, or a checkout of the packs repository, `Z3D-Engine-Packs/`, beside the
+//! engine's checkout when z3d was built from it, unless `Z3D_PACKS_URL` points at releases to
+//! try), or from an archive (`z3d pack install <file or URL>`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -44,8 +45,16 @@ use crate::skills::{Kind, SKILL_FOLDERS};
 
 /// A pack's manifest file.
 pub const MANIFEST: &str = "pack.toml";
-/// The catalog of released packs, in each z3d release.
+/// The catalog of released packs, in each release of the packs repository.
 pub const CATALOG: &str = "packs.toml";
+/// The official packs' repository on GitHub: their sources, and releases holding their
+/// archives and the catalog. Released apart from z3d.
+pub const REPOSITORY: &str = "ig-shadow-walker/Z3D-Engine-Packs";
+/// Its checkout's folder name, looked for beside the engine's checkout.
+pub const CHECKOUT: &str = "Z3D-Engine-Packs";
+/// Where the packs' releases are, in place of the repository's (to try a catalog before
+/// uploading it: serve the folder `z3d pack publish` wrote).
+pub const URL_VAR: &str = "Z3D_PACKS_URL";
 /// A folder of pack folders to use instead of the catalog (for making and testing packs).
 pub const DIR_VAR: &str = "Z3D_PACKS_DIR";
 /// Packs `z3d setup` downloads without asking (names, separated by commas or spaces).
@@ -342,7 +351,7 @@ pub struct Listing {
     pub engines: Vec<String>,
     #[serde(default)]
     pub author: String,
-    /// The z3d release its archive is in.
+    /// The tag of the packs release its archive is in.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub release: String,
     /// The archive's file name in that release.
@@ -364,31 +373,47 @@ struct Catalog {
 
 /// Where this z3d finds packs.
 enum Source {
-    /// A folder of pack folders, used in place (`Z3D_PACKS_DIR`, or the engine checkout's
-    /// packs/ when z3d was built from it).
+    /// A folder of pack folders, used in place (`Z3D_PACKS_DIR`, or the packs repository's
+    /// checkout beside the engine's when z3d was built from it).
     Folder(PathBuf),
-    /// The catalog in z3d's newest release.
+    /// The catalog in the packs repository's newest release.
     Catalog,
+}
+
+/// The packs repository's releases (`Z3D_PACKS_URL` in its place).
+pub fn releases_url() -> String {
+    env::var(URL_VAR).unwrap_or_else(|_| format!("https://github.com/{REPOSITORY}/releases"))
+}
+
+/// A folder of pack sources on this computer: `Z3D_PACKS_DIR`, or the packs repository's
+/// checkout beside the engine's (when this z3d was built in the engine's checkout).
+pub fn sources_dir() -> Option<PathBuf> {
+    if let Some(dir) = env::var_os(DIR_VAR) {
+        return Some(PathBuf::from(dir));
+    }
+    let engine = crate::engine::checkout_of_this_binary()?;
+    let dir = engine.parent()?.join(CHECKOUT);
+    dir.is_dir().then_some(dir)
 }
 
 fn source() -> Source {
     if let Some(dir) = env::var_os(DIR_VAR) {
         return Source::Folder(PathBuf::from(dir));
     }
-    // Trying out a release before uploading it: its catalog, even from the engine's checkout.
-    if env::var_os(crate::release::RELEASES_VAR).is_some() {
+    // Trying out releases before uploading them: their catalog, even beside a checkout.
+    if env::var_os(URL_VAR).is_some() {
         return Source::Catalog;
     }
-    match crate::engine::checkout_of_this_binary().map(|root| root.join("packs")) {
-        Some(dir) if dir.is_dir() => Source::Folder(dir),
-        _ => Source::Catalog,
+    match sources_dir() {
+        Some(dir) => Source::Folder(dir),
+        None => Source::Catalog,
     }
 }
 
 fn describe_source(source: &Source) -> String {
     match source {
         Source::Folder(dir) => format!("the folder {}", dir.display()),
-        Source::Catalog => format!("z3d's catalog ({}/latest/download/{CATALOG})", crate::release::releases_url()),
+        Source::Catalog => format!("the packs catalog ({}/latest/download/{CATALOG})", releases_url()),
     }
 }
 
@@ -406,7 +431,7 @@ fn folder_packs(dir: &Path) -> Result<Vec<Pack>> {
 }
 
 fn fetch_catalog() -> Result<Vec<Listing>> {
-    let url = format!("{}/latest/download/{CATALOG}", crate::release::releases_url());
+    let url = format!("{}/latest/download/{CATALOG}", releases_url());
     let text = crate::release::fetch_text(&url)?;
     let catalog: Catalog = toml::from_str(&text).map_err(|e| format!("{url} isn't a pack catalog: {e}"))?;
     Ok(catalog.packs)
@@ -593,7 +618,7 @@ fn download_listing(listing: &Listing, json: bool) -> Result<Pack> {
     if listing.file.is_empty() || listing.sha256.is_empty() {
         return Err(format!("The catalog has no archive for the {} pack {}.", listing.name, listing.version));
     }
-    let url = crate::release::file_url(&listing.release, &listing.file);
+    let url = format!("{}/download/{}/{}", releases_url(), listing.release, listing.file);
     if json {
         emit(json!({ "event": "pack_download", "pack": listing.name, "version": listing.version, "size_bytes": listing.size }));
     } else {
@@ -773,12 +798,11 @@ pub fn published_catalog() -> Result<Vec<Listing>> {
     }
 }
 
-/// Packs the checkout's packs (those named, or all) into `output` against `catalog`, with
-/// their archives in release `version`, and writes the new catalog there. Returns the
+/// Packs the packs in `dir` (those named, or all) into `output` against `catalog`, with
+/// their archives in the packs release `tag`, and writes the new catalog there. Returns the
 /// archives to upload, and what it did with each pack.
-fn pack_into(root: &Path, names: &[String], version: &str, output: &Path, mut catalog: Vec<Listing>) -> Result<(Vec<PathBuf>, Vec<String>)> {
-    let dir = root.join("packs");
-    let packs = if dir.is_dir() { folder_packs(&dir)? } else { Vec::new() };
+fn pack_into(dir: &Path, names: &[String], tag: &str, output: &Path, mut catalog: Vec<Listing>) -> Result<(Vec<PathBuf>, Vec<String>)> {
+    let packs = if dir.is_dir() { folder_packs(dir)? } else { Vec::new() };
     for name in names {
         if !packs.iter().any(|p| p.name() == name) {
             return Err(format!("There's no pack called {name} in {}.", dir.display()));
@@ -789,7 +813,7 @@ fn pack_into(root: &Path, names: &[String], version: &str, output: &Path, mut ca
     let mut said = Vec::new();
     for pack in packs.iter().filter(|p| names.is_empty() || names.iter().any(|n| n == p.name())) {
         let (archive, mut listing) = pack_archive(&pack.dir, output, false)?;
-        listing.release = version.to_string();
+        listing.release = tag.to_string();
         match merge_listing(&mut catalog, listing)? {
             Merged::New => {
                 upload.push(archive);
@@ -803,40 +827,54 @@ fn pack_into(root: &Path, names: &[String], version: &str, output: &Path, mut ca
     }
     let text = toml::to_string(&Catalog { packs: catalog }).map_err(|e| format!("Couldn't write the pack catalog: {e}"))?;
     let catalog_path = output.join(CATALOG);
-    fs::write(&catalog_path, format!("# The packs z3d can download (`z3d packs`). Written by `z3d release` and `z3d pack publish`.\n\n{text}"))
+    fs::write(&catalog_path, format!("# The packs z3d can download (`z3d packs`). Written by `z3d pack publish`.\n\n{text}"))
         .map_err(|e| format!("Couldn't write {CATALOG}: {e}"))?;
     upload.push(catalog_path);
     Ok((upload, said))
 }
 
-/// For `z3d release`: the checkout's packs and the catalog, into the new release's folder
-/// (`catalog`: the one published now). Returns what it did with each pack.
-pub fn release(root: &Path, version: &str, output: &Path, catalog: Vec<Listing>) -> Result<Vec<String>> {
-    Ok(pack_into(root, &[], version, output, catalog)?.1)
+/// Today's date as `YYYY-MM-DD` (UTC), for a packs release's default tag.
+fn today() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64;
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// `z3d pack publish [names]`: puts new pack versions out without a z3d release. Packs them
-/// into the newest release's catalog and prints the upload command; it uploads nothing.
-pub fn publish(names: &[String], output: Option<PathBuf>, json: bool) -> Result<u8> {
-    let root = crate::engine::checkout_of_this_binary().ok_or("Packs are published from the engine's checkout, with the z3d built there.")?;
-    let release = crate::release::latest_version()?.to_string();
+/// `z3d pack publish [names] [--release TAG]`: puts new pack versions out, apart from z3d's
+/// releases. Packs the packs repository's packs into a new packs release (`TAG`, by default
+/// `packs-<today>`) with a catalog that keeps every version already out, and prints the
+/// command that creates it; it uploads nothing.
+pub fn publish(names: &[String], output: Option<PathBuf>, tag: Option<String>, json: bool) -> Result<u8> {
+    let dir = sources_dir().ok_or_else(|| {
+        format!("Packs are published from a checkout of the packs repository ({REPOSITORY}): put it beside the engine's checkout as {CHECKOUT}/, or set {DIR_VAR} to it.")
+    })?;
+    let tag = tag.unwrap_or_else(|| format!("packs-{}", today()));
     let catalog = published_catalog()?;
-    let output = output.unwrap_or_else(|| root.join("target/pack-publish").join(format!("v{release}")));
+    let output = output.unwrap_or_else(|| dir.join("target/publish").join(&tag));
     let _ = fs::remove_dir_all(&output);
-    let (upload, said) = pack_into(&root, names, &release, &output, catalog)?;
+    let (upload, said) = pack_into(&dir, names, &tag, &output, catalog)?;
     let files: Vec<String> = upload.iter().map(|p| p.display().to_string()).collect();
-    let command = format!("gh release upload v{release} --repo {} --clobber {}", crate::release::REPOSITORY, files.join(" "));
+    let command = format!("gh release create {tag} --repo {REPOSITORY} --title \"Packs {tag}\" --notes \"{}\" {}", said.join(", "), files.join(" "));
     if json {
-        emit(json!({ "event": "packs_ready", "release": release, "packs": said, "files": files, "upload": command }));
+        emit(json!({ "event": "packs_ready", "release": tag, "packs": said, "files": files, "upload": command }));
     } else {
-        eprintln!("Packs for release v{release} (the newest, whose catalog z3d reads):");
+        eprintln!("Packs for the packs release {tag}:");
         for line in &said {
             eprintln!("  {line}");
         }
         if upload.len() == 1 {
-            eprintln!("No new versions; the catalog is unchanged.");
+            eprintln!("No new versions; nothing to publish.");
         } else {
-            eprintln!("\nTo publish them, upload these to the release (the catalog replaces the one there):");
+            eprintln!("\nTo publish them, make the release with them (its catalog becomes the one z3d reads):");
             eprintln!("  {command}");
         }
     }
@@ -2145,8 +2183,14 @@ mod tests {
         dir
     }
 
-    fn repo_packs() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs")
+    /// The official packs: the packs repository's checkout beside the engine's. None there:
+    /// the tests that read them have nothing to check (they say so).
+    fn repo_packs() -> Option<PathBuf> {
+        let dir = sources_dir();
+        if dir.is_none() {
+            eprintln!("skipped: no checkout of {REPOSITORY} beside the engine's");
+        }
+        dir
     }
 
     /// Packs only the tests use: `pulse`, small, with every part (not one of z3d's packs).
@@ -2156,7 +2200,8 @@ mod tests {
 
     #[test]
     fn the_engines_packs_load() {
-        let packs = folder_packs(&repo_packs()).unwrap();
+        let Some(dir) = repo_packs() else { return };
+        let packs = folder_packs(&dir).unwrap();
         assert!(packs.iter().any(|p| p.name() == "elements"));
         for pack in &packs {
             pack.fits_this_z3d().unwrap();
@@ -2167,7 +2212,8 @@ mod tests {
     #[test]
     fn the_elements_spell_files_are_the_same_for_both_engines() {
         // One file per spell, read by both engines: the pack carries it in each part.
-        let pack = repo_packs().join("elements");
+        let Some(dir) = repo_packs() else { return };
+        let pack = dir.join("elements");
         let native = walk(&pack.join("z3d/assets/spells"));
         assert!(native.iter().any(|f| f == "lightning.spell.toml"));
         assert_eq!(native, walk(&pack.join("threejs/public/spells")), "the same spell files in z3d/assets/spells and threejs/public/spells");
@@ -2285,18 +2331,23 @@ mod tests {
     }
 
     #[test]
-    fn a_release_lists_its_packs() {
-        // Into target/, where a person can serve it as a release to try (see packs/README.md).
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/z3d-pack-release-test");
+    fn a_publish_lists_its_packs() {
+        // Into target/, where a person can serve it as packs releases to try (Z3D_PACKS_URL).
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/z3d-pack-publish-test");
         let _ = fs::remove_dir_all(&out);
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let made = release(&root, env!("CARGO_PKG_VERSION"), &out, Vec::new()).unwrap();
-        assert!(made.contains(&"elements 0.1.0 (new)".to_string()), "{made:?}");
+        let (upload, made) = pack_into(&fixture_packs(), &[], "packs-2026-12-20", &out, Vec::new()).unwrap();
+        assert!(made.contains(&"pulse 0.1.0 (new)".to_string()), "{made:?}");
+        assert!(upload.iter().any(|p| p.ends_with(CATALOG)), "{upload:?}");
         let catalog: Catalog = toml::from_str(&fs::read_to_string(out.join(CATALOG)).unwrap()).unwrap();
-        let elements = catalog.packs.iter().find(|l| l.name == "elements").unwrap();
-        assert_eq!(elements.release, env!("CARGO_PKG_VERSION"));
-        assert_eq!(elements.engines, ["z3d", "threejs"]);
-        assert_eq!(crate::bundle::sha256_of(&out.join(&elements.file)).unwrap(), elements.sha256);
+        let pulse = catalog.packs.iter().find(|l| l.name == "pulse").unwrap();
+        assert_eq!(pulse.release, "packs-2026-12-20");
+        assert_eq!(crate::bundle::sha256_of(&out.join(&pulse.file)).unwrap(), pulse.sha256);
+        // Published again: the same contents, nothing new to upload but the catalog.
+        let (upload, made) = pack_into(&fixture_packs(), &[], "packs-2026-12-21", &out.join("again"), catalog.packs.clone()).unwrap();
+        assert_eq!(made, ["pulse 0.1.0 (already published)"]);
+        assert_eq!(upload.len(), 1);
+        assert!(today().len() == 10 && today().starts_with("20"), "{}", today());
+        let _ = fs::remove_dir_all(&out);
     }
 
     #[test]

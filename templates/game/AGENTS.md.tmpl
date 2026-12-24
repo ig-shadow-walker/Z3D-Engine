@@ -44,10 +44,13 @@ opens a window for a person to play; `z3d stop` stops the game.
 In `.agents/skills/` (and `.claude/skills/`). Read the matching skill before working in an
 area.
 
-- How to do each thing in z3d, one skill per area: {{skills}}.
-- How to make the game good, for 3D games at a premium bar ("AAA", "polished", "release-ready"):
-  {{aaa_skills}}. For work on the game as a whole, start with `z3d-aaa-director`; it says when
-  to read the others.
+- How to do each thing in z3d, one skill per area, matched to this z3d: {{skills}}.
+- How to make the game good and design its assets, from the Zetta skills repository (added by
+  `z3d new`; `z3d skills` lists the game's): the `z3d-aaa-game-skills` set (`z3d-aaa-*`, for 3D games at a premium bar) and the
+  `z3d-concept-art` set (`z3d-concept-*`). For work on the game as a whole, start with
+  `z3d-aaa-director`; it says when to read the others. `z3d skills search [words]` finds more skills
+  and sets (anyone's), and `z3d skills add <id>` adds one: say what it is and who made it, and
+  add it on the person's yes.
 
 ### Packs
 
@@ -70,7 +73,7 @@ picture tools (cut-outs, sprites, layers, upscaling). It's the first choice. The
 without it. People who'd rather use Meshy or Tripo can, with their own API key
 (`z3d connect meshy`, `z3d connect tripo`; skills `z3d-meshy`, `z3d-tripo`): use one of those
 when the person asks for it or it's the only one connected; otherwise use Zetta 3D. Read `z3d-zetta` before using
-it, and design first with the concept skills: {{concept_skills}}. It costs the person's
+it, and design first with the concept skills (`z3d-concept-*`). It costs the person's
 credits: price everything with `--dry-run`, show them the price and get their yes (one yes for an
 agreed batch), then spend with `--max-credits`. A free account makes plain Zetta N2 models and 10
 free pictures; everything else needs a plan. Never buy or change their plan for them.

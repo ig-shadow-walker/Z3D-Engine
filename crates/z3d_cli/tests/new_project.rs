@@ -79,6 +79,14 @@ fn creates_a_linked_project() {
     assert!(skills.status.success(), "{}", stderr(&skills));
     let report: serde_json::Value = serde_json::from_slice(&skills.stdout).unwrap();
     assert!(report["files"].as_array().unwrap().iter().all(|f| f["state"] == "current"), "{report}");
+    // The game-making sets, from the skills repository (its checkout beside the engine's, when
+    // there; otherwise GitHub).
+    if Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../agentSkils").is_dir() {
+        assert!(game.join(".claude/skills/z3d-aaa-director/SKILL.md").is_file());
+        assert!(game.join(".agents/skills/z3d-concept-prop/SKILL.md").is_file());
+        let added = report["repository_skills"].as_array().unwrap();
+        assert!(added.len() >= 11 && added.iter().all(|s| s["edited"] == false), "{report}");
+    }
     // An edited skill is kept by `update`, and replaced with --force.
     let edited = game.join(".claude/skills/z3d-physics/SKILL.md");
     fs::write(&edited, "---\nname: z3d-physics\ndescription: mine\n---\nMine.\n").unwrap();

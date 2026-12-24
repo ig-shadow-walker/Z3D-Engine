@@ -1,18 +1,26 @@
 // z3d's runtime for three.js games: outfits. A character dressed on the Zetta 3D platform comes
 // with an outfit config (how each garment hangs, where it's held, what it may not pass through),
 // and its cloth moves with exactly the solver the Zetta web platform runs (the files beside this
-// one are Zetta's loader, copied as it is). A game that doesn't import this file doesn't download it.
+// one are Zetta's loader, copied as it is).
 //
-//   import { wearOutfit } from "./z3d/outfit";
+// It's automatic: a model whose GLB carries its config (every `z3d zetta import` of a dressed
+// character does) wears it from the tick after it's added to the game's scene. The game only
+// loads, adds and animates the model as it would any other; this file is downloaded then, and
+// never by a game without such a model.
 //
 //   const gltf = await new GLTFLoader().loadAsync("models/generated/witch.glb");
-//   hero.add(gltf.scene);
-//   const mixer = new THREE.AnimationMixer(gltf.scene);   // pose it as the game does
-//   const outfit = await wearOutfit(game, gltf.scene, "models/generated/witch.glb");
-//   // null: the model has no outfit, and is drawn as its GLB has it.
+//   hero.add(gltf.scene);                                  // that's all it takes
+//   const outfit = outfitOf(game, gltf.scene);             // once worn (null before, or none)
 //   outfit?.reset();                // after a teleport (jumps of over 0.75 m are caught anyway)
 //   outfit && (outfit.enabled = false);   // held on the body (a cutscene); true lets it go again
 //   outfit?.remove();               // the GLB's own garment meshes come back
+//   await wornOutfit(game, gltf.scene);   // waits for it (null: the model has no cloth to wear)
+//
+// Not automatic: a model whose config is only in a sidecar file (the scene can't tell where a
+// model was loaded from), so `wearOutfit(game, gltf.scene, "models/witch.glb")` reads
+// `models/witch.outfit.json`. `wearOutfit` on a model that already wears one swaps it.
+// `{ outfits: false }` in `Game.create`'s options turns the automatic part off for the game;
+// `model.userData.Outfit = { enabled: false }` before adding it, for one model.
 //
 // Where the config comes from: the GLB itself when it carries one (`z3d zetta import` puts it in
 // the scene's extras as `zettaOutfit`, which three.js's GLTFLoader leaves on the scene's
@@ -165,6 +173,28 @@ export function outfitsOf(game: Game): Outfit[] {
     });
   }
   return list;
+}
+
+/** The outfit worn on `root` or a node under it (one worn automatically included), or null. */
+export function outfitOf(game: Game, root: THREE.Object3D): Outfit | null {
+  for (const outfit of outfitsOf(game)) {
+    for (let at: THREE.Object3D | null = outfit.root; at; at = at.parent) if (at === root) return outfit;
+  }
+  return null;
+}
+
+/**
+ * Waits until `root` (or a node under it) wears its outfit, and gives it; null when the model
+ * carries no outfit config, or nothing in it is cloth (checked for up to `seconds`).
+ */
+export async function wornOutfit(game: Game, root: THREE.Object3D, seconds = 10): Promise<Outfit | null> {
+  if (!embeddedOutfit(root)) return outfitOf(game, root);
+  const until = performance.now() + seconds * 1000;
+  for (;;) {
+    const outfit = outfitOf(game, root);
+    if (outfit || performance.now() > until) return outfit;
+    await new Promise((done) => setTimeout(done, 50));
+  }
 }
 
 /** The outfit config a loaded model carries in its scene's extras: on `root` or the nearest node under it that has one. */

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use clap::Parser;
 use clap::error::ErrorKind;
 
-use crate::skills::{SKILLS, split_frontmatter};
+use crate::skills::split_frontmatter;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
@@ -32,6 +32,72 @@ const NOT_TYPES: &[&str] = &[
 ];
 
 /// Every type name (and enum variant) in a folder of Rust source.
+/// A skill in the skills repository, as the checks read it.
+struct RepoText {
+    name: String,
+    /// In the repository's `threejs/` folder.
+    threejs: bool,
+    source: String,
+    /// Its other Markdown files (path in its folder, text).
+    texts: Vec<(String, String)>,
+    /// Its other files (pictures).
+    others: Vec<String>,
+}
+
+/// The skills repository's checkout beside the engine's (or `Z3D_SKILLS_DIR`). None there:
+/// nothing to check (the test says so), unless `Z3D_REQUIRE_SKILLS_REPO` is set.
+fn skills_checkout() -> Option<PathBuf> {
+    let dir = std::env::var_os(crate::skill_repo::DIR_VAR)
+        .map(PathBuf::from)
+        .or_else(|| repo_root().parent().map(|p| p.join(crate::skill_repo::CHECKOUT)))
+        .filter(|d| d.is_dir());
+    if dir.is_none() {
+        assert!(std::env::var_os("Z3D_REQUIRE_SKILLS_REPO").is_none(), "the skills repository's checkout isn't beside the engine's");
+        eprintln!("skipped the skills: no checkout of {} beside the engine's", crate::skill_repo::REPOSITORY);
+    }
+    dir
+}
+
+/// Every z3d and three.js skill in the skills repository (z3d's own sets included). A skill
+/// in both folders (`z3d-zetta`, the concept skills) is read once, from `z3d/`; the test checks
+/// the two copies are the same.
+fn repository_skills() -> Vec<RepoText> {
+    let Some(dir) = skills_checkout() else { return Vec::new() };
+    let mut out: Vec<RepoText> = Vec::new();
+    for kind in [crate::skills::Kind::Z3d, crate::skills::Kind::Threejs] {
+        let catalog = crate::skill_repo::read_catalog(&dir.join(crate::skill_repo::platform(kind)), String::new());
+        for skill in catalog.skills {
+            let source = fs::read_to_string(skill.dir.join("SKILL.md")).unwrap();
+            let mut texts = Vec::new();
+            let mut others = Vec::new();
+            let mut stack = vec![skill.dir.clone()];
+            while let Some(at) = stack.pop() {
+                for entry in fs::read_dir(&at).unwrap().flatten() {
+                    let path = entry.path();
+                    let relative = path.strip_prefix(&skill.dir).unwrap().to_string_lossy().replace('\\', "/");
+                    if entry.file_name().to_string_lossy().starts_with('.') {
+                        continue;
+                    } else if path.is_dir() {
+                        stack.push(path);
+                    } else if relative.ends_with(".md") && relative != "SKILL.md" {
+                        texts.push((relative, fs::read_to_string(&path).unwrap()));
+                    } else if relative != "SKILL.md" && relative != "skill.json" {
+                        others.push(relative);
+                    }
+                }
+            }
+            texts.sort();
+            others.sort();
+            if let Some(first) = out.iter().find(|s| s.name == skill.id) {
+                assert!(first.source == source && first.texts == texts && first.others == others, "{} differs between the repository's z3d/ and threejs/ folders", skill.id);
+                continue;
+            }
+            out.push(RepoText { name: skill.id, threejs: kind == crate::skills::Kind::Threejs, source, texts, others });
+        }
+    }
+    out
+}
+
 fn scan_types(dir: &Path, names: &mut HashSet<String>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -402,24 +468,27 @@ fn check_body(body: &str, types: &HashSet<String>, topics: &[crate::docs::TopicD
 #[test]
 fn skills_match_the_engine() {
     let root = repo_root();
-    // Every folder is listed, and every listed skill has a folder.
-    let folders: HashSet<String> = fs::read_dir(root.join("templates/skills")).unwrap().flatten().filter(|e| e.path().join("SKILL.md").is_file()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    let listed: HashSet<String> = SKILLS.iter().map(|s| s.name.to_string()).collect();
-    assert_eq!(folders, listed, "templates/skills and skills::SKILLS must list the same skills");
-
     let types = known_types();
     let topics: Vec<crate::docs::TopicDocs> = crate::docs::TOPICS.iter().map(|t| crate::docs::read(&root, t).unwrap()).collect();
     let z3d_items: Vec<&crate::docs::Item> = topics.iter().flat_map(|t| t.items.iter()).collect();
 
+    // Every skill in the skills repository: z3d's own (its engine sets) and the craft sets.
     let mut all_problems = Vec::new();
-    for skill in SKILLS {
+    let skills = repository_skills();
+    if let Some(dir) = skills_checkout() {
+        for kind in [crate::skills::Kind::Z3d, crate::skills::Kind::Threejs] {
+            let catalog = crate::skill_repo::read_catalog(&dir.join(crate::skill_repo::platform(kind)), String::new());
+            assert!(catalog.set(crate::skill_repo::engine_set(kind)).is_some_and(|s| s.skills.len() > 3), "the repository has z3d's skills for {kind:?}");
+        }
+    }
+    for skill in &skills {
         let mut problems = Vec::new();
-        let Some((front, body)) = split_frontmatter(skill.source) else {
-            all_problems.push(format!("{}: SKILL.md must start with `---` frontmatter", skill.name));
+        let Some((front, body)) = split_frontmatter(&skill.source) else {
+            all_problems.push(format!("{}: SKILL.md must start with `---` frontmatter (coding agents read its name and description)", skill.name));
             continue;
         };
         let front: serde_yaml_lite::Front = serde_yaml_lite::parse(front);
-        if front.name.as_deref() != Some(skill.name) {
+        if front.name.as_deref() != Some(skill.name.as_str()) {
             problems.push(format!("the frontmatter's name must be `{}`", skill.name));
         }
         match front.description.as_deref() {
@@ -430,37 +499,28 @@ fn skills_match_the_engine() {
         if front.other.iter().any(|k| k == "metadata") {
             problems.push("the frontmatter can't have `metadata`: z3d adds it".into());
         }
-
-        let threejs = skill.name.starts_with("z3d-threejs-");
+        let threejs = skill.name.starts_with("z3d-threejs-") || (skill.threejs && !skill.name.starts_with("z3d-concept-"));
         check_body(body, &types, &topics, &z3d_items, threejs, &mut problems);
 
-        // Its reference files: each one on disk is listed (and the other way round), the
-        // SKILL.md says when to read it, and its text passes the same checks.
-        let folder = root.join("templates/skills").join(skill.name).join("references");
-        let on_disk: HashSet<String> = fs::read_dir(&folder).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect()).unwrap_or_default();
-        let listed: HashSet<String> = skill.references.iter().map(|r| r.name.to_string()).chain(skill.files.iter().map(|f| f.name.to_string())).collect();
-        if on_disk != listed {
-            problems.push(format!("references/ has {on_disk:?} but skills::SKILLS lists {listed:?}"));
-        }
-        // Pictures and other files: the skill's text says what each is for.
-        for file in skill.files {
-            let mentioned = body.contains(&format!("references/{}", file.name)) || skill.references.iter().any(|r| r.source.contains(file.name));
-            if !mentioned {
-                problems.push(format!("nothing in the skill says what references/{} is for", file.name));
+        // Its other files: SKILL.md (or another of its files) says when to read each, and their
+        // text passes the same checks.
+        for file in &skill.others {
+            if !body.contains(file.as_str()) && !skill.texts.iter().any(|(_, t)| t.contains(file.rsplit('/').next().unwrap())) {
+                problems.push(format!("nothing in the skill says what {file} is for"));
             }
         }
-        for reference in skill.references {
-            if !body.contains(&format!("references/{}", reference.name)) {
-                problems.push(format!("SKILL.md never points to references/{} (say when to read it)", reference.name));
+        for (file, text) in &skill.texts {
+            if !body.contains(file.as_str()) && !skill.texts.iter().any(|(_, t)| t.contains(file.as_str())) {
+                problems.push(format!("SKILL.md never points to {file} (say when to read it)"));
             }
-            if reference.source.starts_with("---") {
-                problems.push(format!("references/{} can't have frontmatter", reference.name));
+            if text.starts_with("---") {
+                problems.push(format!("{file} can't have frontmatter"));
             }
             let mut found = Vec::new();
-            check_body(reference.source, &types, &topics, &z3d_items, threejs, &mut found);
-            problems.extend(found.into_iter().map(|p| format!("references/{}: {p}", reference.name)));
+            check_body(text, &types, &topics, &z3d_items, threejs, &mut found);
+            problems.extend(found.into_iter().map(|p| format!("{file}: {p}")));
         }
-        all_problems.extend(problems.into_iter().map(|p| format!("{}: {p}", skill.name)));
+        all_problems.extend(problems.into_iter().map(|p| format!("skills repository, {}: {p}", skill.name)));
     }
 
     // AGENTS.md's commands too.
@@ -537,11 +597,16 @@ fn threejs_samples_typecheck() {
             samples.push((name, format!("{skill} {file}, TypeScript sample {}", n + 1)));
         }
     }
-    for skill in SKILLS.iter().filter(|s| s.name.starts_with("z3d-threejs-")) {
-        let mut texts = vec![("SKILL.md".to_string(), split_frontmatter(skill.source).map_or("", |(_, b)| b).to_string())];
-        texts.extend(skill.references.iter().map(|r| (format!("references/{}", r.name), r.source.to_string())));
+    // The skills repository's three.js skills (z3d's own included).
+    let mut threejs_skills: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    for skill in repository_skills().into_iter().filter(|s| s.threejs || s.name.starts_with("z3d-threejs-")) {
+        let mut texts = vec![("SKILL.md".to_string(), split_frontmatter(&skill.source).map_or(String::new(), |(_, b)| b.to_string()))];
+        texts.extend(skill.texts);
+        threejs_skills.push((skill.name, texts));
+    }
+    for (skill_name, texts) in &threejs_skills {
         for (file, text) in texts {
-            let (_, blocks) = markdown_parts(&text);
+            let (_, blocks) = markdown_parts(text);
             for (n, (language, code)) in blocks.iter().filter(|(l, _)| l == "ts" || l == "typescript").enumerate() {
                 let _ = language;
                 // A sample that names its file on its first line (`// src/game/systems/x/index.ts`)
@@ -549,12 +614,12 @@ fn threejs_samples_typecheck() {
                 let named = code.lines().next().map(str::trim).and_then(|l| l.strip_prefix("// ")).filter(|p| p.starts_with("src/game/") && p.ends_with(".ts") && !p.contains(' '));
                 let name = match named {
                     Some(path) => path.trim_start_matches("src/game/").to_string(),
-                    None => format!("{}__{}__{}.ts", skill.name, file.replace(['/', '.'], "_"), n + 1),
+                    None => format!("{}__{}__{}.ts", skill_name, file.replace(['/', '.'], "_"), n + 1),
                 };
                 let path = dir.join("src/game").join(&name);
                 fs::create_dir_all(path.parent().unwrap()).unwrap();
                 fs::write(path, code).unwrap();
-                samples.push((name, format!("{} {file}, TypeScript sample {}", skill.name, n + 1)));
+                samples.push((name, format!("{skill_name} {file}, TypeScript sample {}", n + 1)));
             }
         }
     }
@@ -582,9 +647,15 @@ fn threejs_samples_typecheck() {
     assert!(output.status.success(), "z3d's three.js runtime or a pack's code doesn't compile under the template's settings:\n{}", String::from_utf8_lossy(&output.stdout));
 }
 
-/// The packs in the engine's checkout (packs/).
+/// The official packs, from the packs repository's checkout beside the engine's (or
+/// `Z3D_PACKS_DIR`). None there: nothing to check (the test says so), unless
+/// `Z3D_REQUIRE_PACKS` is set.
 fn repo_packs() -> Vec<crate::packs::Pack> {
-    let dir = repo_root().join("packs");
+    let Some(dir) = crate::packs::sources_dir() else {
+        assert!(std::env::var_os("Z3D_REQUIRE_PACKS").is_none(), "the packs repository's checkout isn't beside the engine's");
+        eprintln!("skipped the packs: no checkout of {} beside the engine's", crate::packs::REPOSITORY);
+        return Vec::new();
+    };
     let mut packs: Vec<crate::packs::Pack> = fs::read_dir(&dir)
         .unwrap()
         .flatten()

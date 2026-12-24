@@ -17,10 +17,12 @@
 //!
 //! How it runs: each cloth garment gets a few hundred handles spread over it (`rig.rs`); every frame,
 //! after the animation has posed the body, the handles are given where the bones carry them and the
-//! solids (the config's hulls and capsules, on their bones) and stepped by the solver (`sim.rs`), and
+//! solids (the config's hulls and capsules, on their bones) and stepped by the solver (`sim.rs`), which
+//! also keeps the cloth on the body's side of the arms and hands (`arms.rs`, read off the skeleton), and
 //! the garment's mesh is redrawn on the triangles of its handles (`draw.rs`). Its own vertices are
 //! never simulated, so nothing in it can tear.
 
+mod arms;
 mod config;
 mod draw;
 mod rig;
@@ -36,6 +38,7 @@ use bevy::render::render_resource::VertexFormat;
 use bevy::transform::TransformSystems;
 
 pub use config::OutfitConfig;
+use arms::{ClothArms, Nodes, PROBE, UnderArms};
 use rig::{CARRIED, ClothRig, NEAR};
 use sim::{ClothFeel, Solid, XpbdSim};
 
@@ -149,6 +152,16 @@ struct Live {
     solids_now: Vec<f32>,
     parts: Vec<LivePart>,
     ground: Option<f64>,
+    /// The model's nodes, as `arms` numbers them, and the arms of each garment's skeleton.
+    entities: Vec<Entity>,
+    nodes: Nodes,
+    arms: Vec<BodyArms>,
+}
+
+/// One skeleton's arms, and where their probes are this frame.
+struct BodyArms {
+    arms: ClothArms,
+    now: Vec<f32>,
 }
 
 struct LivePart {
@@ -171,6 +184,8 @@ struct LivePart {
     carried_turn: Vec<f32>,
     handle_matrices: Vec<f32>,
     scale: f64,
+    /// Which of the live `arms` this cloth is kept on the body's side of.
+    arms: Option<usize>,
 }
 
 fn below(world: &World, entity: Entity) -> Vec<Entity> {
@@ -634,11 +649,28 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
         shapes.iter().enumerate().map(|(c, shape)| if more[c].is_empty() { shape.clone() } else { sim::solid_with(shape, &more[c]) }).collect()
     };
 
+    // THE ARMS each garment's skeleton has (`arms.rs`), read once a skeleton.
+    let node_of: std::collections::HashMap<Entity, usize> = all.iter().enumerate().map(|(n, e)| (*e, n)).collect();
+    let nodes = {
+        let mut bone = vec![false; all.len()];
+        for joint in all.iter().filter_map(|e| world.get::<SkinnedMesh>(*e)).flat_map(|s| s.joints.iter()) {
+            if let Some(n) = node_of.get(joint) {
+                bone[*n] = true;
+            }
+        }
+        let parents = all.iter().map(|e| world.get::<ChildOf>(*e).and_then(|p| node_of.get(&p.parent()).copied())).collect();
+        Nodes::new(all.iter().map(|e| world.get::<Name>(*e).map_or("", |n| n.as_str())), parents, bone)
+    };
+    let place = |n: usize| global(world, all[n]).w_axis.truncate().to_array().map(f64::from);
+    let mut body_arms: Vec<BodyArms> = Vec::new();
+    let mut looked: Vec<(Vec<Entity>, Option<usize>)> = Vec::new();
+
     // THE CLOTHS.
     struct Made {
         worn_key: String,
         index: usize,
         sim: XpbdSim,
+        arms: Option<usize>,
     }
     let mut made: Vec<Made> = Vec::new();
     for garment in &cloth_garments {
@@ -656,7 +688,26 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 g: config.gravity,
                 max_distance: cloth.max_distance * root_scale,
             };
-            let mut sim = XpbdSim::new(rig, &feel, solids.clone(), w.unit, sim::handle_freedom(rig, w.freedom.as_deref()));
+            // The handles the arms stay outside of, by where the bones were as the garment was made.
+            let joints: Vec<Option<usize>> = w.joints.iter().map(|j| node_of.get(j).copied()).collect();
+            let known = looked.iter().find(|(j, _)| *j == w.joints).map(|(_, a)| *a);
+            let known = known.unwrap_or_else(|| {
+                let found = arms::find(&nodes, &joints, &place, metre).map(|arms| {
+                    body_arms.push(BodyArms { now: vec![0.0; arms.count * PROBE], arms });
+                    body_arms.len() - 1
+                });
+                looked.push((w.joints.clone(), found));
+                found
+            });
+            let under = known.and_then(|a| {
+                let rest_of = |n: usize| joints.iter().position(|j| *j == Some(n)).map(|at| w.inverse[at].as_dmat4().inverse().w_axis.truncate().to_array());
+                let arms = &body_arms[a].arms;
+                let under = arms.under(rig, &joints, &rest_of)?;
+                let solids = solid_bones.iter().map(|b| u8::from(node_of.get(b).is_some_and(|b| arms.is_lower_arm(&nodes, *b)))).collect();
+                Some(UnderArms { under, solids, count: arms.count })
+            });
+            let arms = known.filter(|_| under.is_some());
+            let mut sim = XpbdSim::new(rig, &feel, solids.clone(), w.unit, sim::handle_freedom(rig, w.freedom.as_deref()), under);
             // Where each handle was fitted against each solid: both as the body was bound.
             let mut places = vec![0f32; rig.count * 3];
             let matrices: Vec<Mat4> = w.joints.iter().zip(&w.inverse).map(|(j, i)| global(world, *j) * *i).collect();
@@ -682,7 +733,7 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 }
                 sim.fit(c, &places);
             }
-            made.push(Made { worn_key: garment.mesh.clone(), index, sim });
+            made.push(Made { worn_key: garment.mesh.clone(), index, sim, arms });
         }
     }
     if made.is_empty() {
@@ -692,7 +743,7 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
 
     // THE COPY THAT IS DRAWN: the garment's own mesh with no skeleton, written each frame.
     let mut parts = Vec::new();
-    for Made { worn_key, index, sim } in made {
+    for Made { worn_key, index, sim, arms } in made {
         let w = worn.get_mut(&worn_key).unwrap().swap_remove_placeholder(index);
         let rig = w.rig.unwrap();
         let smooth = if w.morphs { None } else { draw::SmoothDraw::new(&rig, &w.points) };
@@ -736,15 +787,16 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
             handle_matrices: vec![0.0; count * 16],
             scale: w.unit,
             rig,
+            arms,
         });
     }
     status.state = "running".into();
     let ground = config.ground.map(|g| root_at.y as f64 + g * root_up);
-    let mut live = Live { solids_now: vec![0.0; solid_bones.len() * 16], solid_bones, parts, ground };
+    let mut live = Live { solids_now: vec![0.0; solid_bones.len() * 16], solid_bones, parts, ground, entities: all, nodes, arms: body_arms };
     let transforms = |e: Entity| global(world, e);
     carry(&mut live, &transforms);
     for part in &mut live.parts {
-        part.sim.reset(&part.base, &live.solids_now, live.ground);
+        part.sim.reset(&part.base, &live.solids_now, live.ground, part.arms.map(|a| &live.arms[a].now[..]));
     }
     Ok(Some((Some(live), status)))
 }
@@ -776,10 +828,14 @@ impl SwapOut for Vec<Worn> {
     }
 }
 
-/// Reads where the body's bones carry every handle now, and where the solids are.
+/// Reads where the body's bones carry every handle now, and where the solids and the arms are.
 fn carry(live: &mut Live, global: &dyn Fn(Entity) -> Mat4) {
     for (c, bone) in live.solid_bones.iter().enumerate() {
         live.solids_now[c * 16..c * 16 + 16].copy_from_slice(&global(*bone).to_cols_array());
+    }
+    let entities = &live.entities;
+    for body in &mut live.arms {
+        body.arms.read(&live.nodes, &|n| global(entities[n]).w_axis.truncate().to_array().map(f64::from), &mut body.now);
     }
     for part in &mut live.parts {
         for (k, (joint, inverse)) in part.joints.iter().zip(&part.inverse).enumerate() {
@@ -893,7 +949,7 @@ fn step_outfits(mut runs: Query<&mut OutfitRun>, transforms: Query<&GlobalTransf
         carry(live, &global);
         let ground = live.ground;
         for part in &mut live.parts {
-            part.sim.step(dt, &part.base, &live.solids_now, ground);
+            part.sim.step(dt, &part.base, &live.solids_now, ground, part.arms.map(|a| &live.arms[a].now[..]));
             handle_matrices(part);
             if let Some(smooth) = &mut part.smooth {
                 smooth.update(&part.sim.at);

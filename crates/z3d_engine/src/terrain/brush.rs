@@ -145,7 +145,7 @@ mod tests {
     /// disc, full in the middle and nothing in the corners.
     #[test]
     fn a_converted_terrain3d_brush_reads_back() {
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packs/terrain/z3d/assets/brushes/circle0.png");
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/terrain/circle0.png");
         let brush = Brush::from_png(&std::fs::read(file).unwrap()).unwrap();
         let Brush::Image { width, height, .. } = &brush else { panic!("a picture brush") };
         assert_eq!((*width, *height), (256, 256));

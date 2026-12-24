@@ -7,6 +7,13 @@
 //   game.late((time) => { ... });   // every tick, after all of those (poses are final)
 //   game.start();
 //
+// Characters dressed on the Zetta 3D platform wear their outfits on their own: a model whose GLB
+// carries an outfit config (`z3d zetta import` puts it in, as `zettaOutfit` in the scene's
+// extras) has its garments' cloth moved by Zetta's own solver from the tick after it's added to
+// the scene, with no call from the game (see outfit/index.ts; that code is only downloaded by
+// games with such a model). `{ outfits: false }` in the options turns this off for the game, and
+// `model.userData.Outfit = { enabled: false }` before adding it for one model.
+//
 // While the game is developed, z3d's bridge (bridge.ts, left out of `z3d build --target web`)
 // lets z3d's commands drive it: pictures, queries, pausing and stepping, presses, playtests.
 
@@ -26,6 +33,53 @@ export interface GameOptions {
   seed?: number;
   // The colour where nothing is drawn.
   background?: THREE.ColorRepresentation;
+  // Models carrying a Zetta 3D outfit wear it on their own (default true; see above).
+  outfits?: boolean;
+}
+
+// Models with an outfit config in them (`userData.zettaOutfit`, from the GLB's scene extras)
+// added to anything since the last tick. Each game takes those now in its scene.
+const OUTFIT_KEY = "zettaOutfit";
+const dressed = new Set<THREE.Object3D>();
+const wearing = new WeakSet<THREE.Object3D>();
+let watching = false;
+
+// Notes every model with an outfit config added anywhere (`add`, and `attach`, which adds).
+// Looking costs one property read per added node; nothing else changes about adding.
+function watchForOutfits(): void {
+  if (watching) return;
+  watching = true;
+  const add = THREE.Object3D.prototype.add;
+  THREE.Object3D.prototype.add = function (this: THREE.Object3D, ...objects: THREE.Object3D[]) {
+    const result = add.apply(this, objects);
+    for (const object of objects) {
+      if (!object?.isObject3D) continue;
+      object.traverse((node) => {
+        const raw = node.userData?.[OUTFIT_KEY];
+        if (raw && typeof raw === "object") dressed.add(node);
+      });
+    }
+    return result;
+  } as typeof add;
+}
+
+// The scene `node` is in, if any.
+function sceneOf(node: THREE.Object3D): THREE.Object3D | null {
+  let at: THREE.Object3D | null = node;
+  while (at) {
+    if ((at as THREE.Scene).isScene) return at;
+    at = at.parent;
+  }
+  return null;
+}
+
+// Whether `node` or a node above it says not to wear its outfit (`userData.Outfit.enabled` false).
+function outfitRefused(node: THREE.Object3D): boolean {
+  for (let at: THREE.Object3D | null = node; at; at = at.parent) {
+    const outfit = at.userData?.Outfit as { enabled?: unknown } | undefined;
+    if (outfit && outfit.enabled === false) return true;
+  }
+  return false;
 }
 
 // Frame times kept for `z3d profile`.
@@ -82,6 +136,7 @@ export class Game {
   readonly settlers: (() => Promise<void>)[] = [];
   private readonly systems: System[] = [];
   private readonly lateSystems: System[] = [];
+  private readonly wearsOutfits: boolean;
   private readonly drawers: ((camera: THREE.PerspectiveCamera) => void)[] = [];
   private readonly shakeOn = new ShakeOn();
   private lastFrame = 0;
@@ -93,6 +148,8 @@ export class Game {
     this.random = new Random(seed !== null ? Number(seed) : (options.seed ?? Math.floor(Math.random() * 2 ** 32)));
     this.clock.controlled = params.has("z3d-paused");
     this.input = new Input(options.input);
+    this.wearsOutfits = options.outfits ?? true;
+    if (this.wearsOutfits) watchForOutfits();
     // `[web] renderer = "webgl2"` in z3d.toml draws with the WebGL2 fallback while developing,
     // to check the game on browsers without WebGPU.
     this.renderer = new THREE.WebGPURenderer({ canvas, antialias: true, forceWebGL: params.has("z3d-webgl") });
@@ -142,10 +199,27 @@ export class Game {
     this.input.update();
     this.clock.advance(realSeconds);
     for (const system of this.systems) system(this.time);
+    if (dressed.size && this.wearsOutfits) this.dress();
     for (const system of this.lateSystems) system(this.time);
     this.shake.settle(this.clock.feelDelta);
     this.input.afterTick();
     this.stats.add(this.stats.updates, performance.now() - started);
+  }
+
+  // Wears the outfits of models added to this game's scene since the last tick, posed as this
+  // tick's systems left them. One the game wears itself (`wearOutfit`) is left alone.
+  private dress(): void {
+    for (const node of [...dressed]) {
+      const scene = sceneOf(node);
+      if (scene && scene !== this.scene) continue; // another game's
+      // Not in a scene yet: found again when what holds it is added.
+      dressed.delete(node);
+      if (!scene || wearing.has(node) || node.userData.Outfit || outfitRefused(node)) continue;
+      wearing.add(node);
+      void import("./outfit")
+        .then((outfits) => outfits.wearOutfit(this, node))
+        .catch((error) => console.error(`z3d: ${node.name || "a model"} couldn't wear its outfit:`, error));
+    }
   }
 
   // Runs `drawer` before every picture, with the camera as it draws (shaken, or moved for a
