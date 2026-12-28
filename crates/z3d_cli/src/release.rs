@@ -57,13 +57,13 @@ pub fn engine_archive(version: &str) -> String {
     format!("z3d-engine-{version}.tar.gz")
 }
 
-/// Downloads and installs the engine released with this z3d, into
-/// `~/.z3d/engines/<version>`. Progress goes to stderr, so it never mixes with JSON output.
-pub fn install_engine() -> Result<()> {
-    let version = crate::bundle::ENGINE_VERSION;
+/// Downloads and installs a released engine (this z3d's own, or the older one a game is made
+/// with) into `~/.z3d/engines/<version>`. Progress goes to stderr, so it never mixes with
+/// JSON output.
+pub fn install_engine(version: &str) -> Result<()> {
     let url = file_url(version, &engine_archive(version));
     eprintln!("Installing the Z3D engine {version} (once, about 10 MB)");
-    let sha256 = match ENGINE_SHA256 {
+    let sha256 = match ENGINE_SHA256.filter(|_| version == crate::bundle::ENGINE_VERSION) {
         Some(hash) => hash.to_string(),
         None => checksum_from_list(version, &engine_archive(version))?,
     };
@@ -149,6 +149,7 @@ pub fn upgrade(to: Option<String>, json: bool) -> Result<u8> {
         emit(json!({ "event": "upgrade", "from": current.to_string(), "version": version, "changed": true }));
     } else {
         eprintln!("Upgraded to z3d {version}.");
+        eprintln!("Games stay on the engine they're made with: in a game's folder, `z3d engine upgrade` tries it with the new one.");
     }
     Ok(if status.success() { 0 } else { 1 })
 }

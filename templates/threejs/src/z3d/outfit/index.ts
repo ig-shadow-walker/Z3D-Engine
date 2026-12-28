@@ -22,6 +22,13 @@
 // `{ outfits: false }` in `Game.create`'s options turns the automatic part off for the game;
 // `model.userData.Outfit = { enabled: false }` before adding it, for one model.
 //
+// How closely the cloth meets the skin: it's kept off the character's real skin, as the pose bends
+// it, and off what's worn under it. `skin_contact` says how much work that may be: "full", "light"
+// (about half of it, for phones), "off" (only the solids on the bones), or "automatic" (light where
+// the game is played with a finger, full elsewhere; the default). For the game, in `Game.create`'s
+// options: `{ skinContact: "light" }`. For one model, before adding it: `model.userData.Outfit =
+// { skin_contact: "full" }`. While it runs: `outfit.skinContact = "off"`.
+//
 // Where the config comes from: the GLB itself when it carries one (`z3d zetta import` puts it in
 // the scene's extras as `zettaOutfit`, which three.js's GLTFLoader leaves on the scene's
 // `userData`), otherwise the sidecar beside the model, `<stem>.outfit.json` next to `<stem>.glb`
@@ -38,10 +45,11 @@ import * as THREE from "three/webgpu";
 import type { Game } from "../game";
 import { component } from "../world";
 import { parseOutfitConfig, OutfitConfigError, type OutfitConfig } from "./config";
-import { createOutfitRuntime, type OutfitPartStatus, type OutfitRuntime } from "./runtime";
+import { createClothRuntime } from "./cloth-runtime";
+import { createOutfitRuntime, SKIN_CONTACTS, type OutfitPartStatus, type OutfitRuntime, type SkinContact } from "./runtime";
 
 export { parseOutfitConfig, serializeOutfitConfig, OutfitConfigError, OUTFIT_FORMAT, OUTFIT_VERSION, type OutfitConfig, type OutfitGarment, type OutfitCollider, type ClothSettings } from "./config";
-export { createOutfitRuntime, type OutfitRuntime, type OutfitPartStatus } from "./runtime";
+export { createOutfitRuntime, SKIN_CONTACTS, type OutfitRuntime, type OutfitPartStatus, type SkinContact } from "./runtime";
 export { clothDraw, setClothDraw, type ClothDraw } from "./cloth-draw-choice";
 export { clothCopyOf, isClothSource, setShownAsMeant, shownAsMeant } from "./flags";
 
@@ -56,6 +64,8 @@ export interface OutfitComponent {
   garments: { name: string; mesh: string; attach: string }[];
   /** `false` holds the cloth where the body carries it (not stepped); `true` lets it go again. */
   enabled: boolean;
+  /** How closely the cloth meets the skin: "automatic", "full", "light" or "off". Set it by `outfit.skinContact` once worn. */
+  skin_contact: SkinContact;
 }
 
 /** What an outfit is doing (the `OutfitStatus` component; the outfit sets it while the game is developed). */
@@ -86,13 +96,15 @@ export class Outfit {
     /** The model's root the outfit is worn on (the GLB's scene). */
     readonly root: THREE.Object3D,
     readonly config: OutfitConfig,
-    readonly runtime: OutfitRuntime,
+    public runtime: OutfitRuntime,
     file: string,
+    skinContact: SkinContact = "automatic",
   ) {
     this.data = component<OutfitComponent>(root, "Outfit", {
       file,
       garments: config.garments.map((garment) => ({ name: garment.name, mesh: garment.mesh, attach: garment.attach })),
       enabled: true,
+      skin_contact: skinContact,
     });
     this.status = component<OutfitStatus>(root, "OutfitStatus", { cloths: runtime.cloths, parts: [], colliders: config.colliders.length, steps: 0, step_ms: 0, resets: 0 });
     this.describe();
@@ -105,6 +117,20 @@ export class Outfit {
 
   set enabled(on: boolean) {
     this.data.enabled = on;
+  }
+
+  /** How closely the cloth meets the skin. Changing it makes the cloth again, back on the body and still. */
+  get skinContact(): SkinContact {
+    return this.data.skin_contact;
+  }
+
+  set skinContact(contact: SkinContact) {
+    if (!SKIN_CONTACTS.includes(contact)) throw new Error(`skin contact is one of ${SKIN_CONTACTS.join(", ")} (not ${String(contact)})`);
+    if (this.removed || contact === this.data.skin_contact) return;
+    this.data.skin_contact = contact;
+    this.runtime.dispose();
+    this.runtime = createClothRuntime(this.root, this.config, contact);
+    this.describe();
   }
 
   /** Drops the cloth back onto the body, still: after the character was moved somewhere by hand, or a clip was cut to another. */
@@ -238,6 +264,17 @@ async function fetchSidecar(path: string): Promise<unknown | null> {
   }
 }
 
+/** The skin contact asked for `node`: by its own `userData.Outfit`, or the nearest above it that says, or the game's. */
+function contactFor(game: Game, node: THREE.Object3D): SkinContact {
+  for (let at: THREE.Object3D | null = node; at; at = at.parent) {
+    const asked = (at.userData?.Outfit as Partial<OutfitComponent> | undefined)?.skin_contact;
+    if (asked === undefined) continue;
+    if (SKIN_CONTACTS.includes(asked)) return asked;
+    throw new Error(`its Outfit's skin_contact is one of ${SKIN_CONTACTS.join(", ")} (not ${String(asked)})`);
+  }
+  return game.skinContact;
+}
+
 /**
  * Wears the outfit of the model at `root` (a loaded GLB's scene, in the scene already and posed
  * as the game poses it): its config from the GLB (`userData.zettaOutfit`) or from the sidecar
@@ -261,14 +298,15 @@ export async function wearOutfit(game: Game, root: THREE.Object3D, model?: strin
   }
   // The config's units are those of the node that carries it (the GLB's scene).
   const on = embedded?.node ?? root;
+  const contact = contactFor(game, on);
   // Another outfit on the same model is taken off first.
   for (const outfit of outfitsOf(game).slice()) if (outfit.root === on) outfit.remove();
-  const runtime = await createOutfitRuntime(on, config);
+  const runtime = await createOutfitRuntime(on, config, contact);
   if (runtime.cloths === 0) {
     runtime.dispose();
     return null;
   }
-  const outfit = new Outfit(game, on, config, runtime, file);
+  const outfit = new Outfit(game, on, config, runtime, file, contact);
   outfitsOf(game).push(outfit);
   if (import.meta.env.DEV) (await import("./agent")).install(game);
   return outfit;

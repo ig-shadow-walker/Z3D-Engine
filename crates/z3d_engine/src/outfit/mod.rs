@@ -15,22 +15,37 @@
 //! and `Outfit { enabled: false }` on an entity turns the cloth off for the models under it (they're
 //! then drawn as their GLB skins them).
 //!
+//! **How closely the cloth meets the skin** is [`SkinContact`]: on its own (all of it on a computer,
+//! lighter on a phone) unless an `Outfit` above says, or the game does (the `SkinContact` resource). It
+//! can be changed while the game runs: the cloth is then made again.
+//!
 //! How it runs: each cloth garment gets a few hundred handles spread over it (`rig.rs`); every frame,
 //! after the animation has posed the body, the handles are given where the bones carry them and the
 //! solids (the config's hulls and capsules, on their bones) and stepped by the solver (`sim.rs`), which
 //! also keeps the cloth on the body's side of the arms and hands (`arms.rs`, read off the skeleton), and
 //! the garment's mesh is redrawn on the triangles of its handles (`draw.rs`). Its own vertices are
 //! never simulated, so nothing in it can tear.
+//!
+//! The solids are only round the body. What the cloth lies on is the body's real skin (`skin.rs`, found
+//! by `worn_on.rs`), moved by the bones as it's drawn: the handles are kept out of it, and then the
+//! points about to be drawn (`cover.rs`), so a knee doesn't come through between two handles.
 
 mod arms;
+mod cells;
 mod config;
+mod cover;
 mod draw;
+mod faces;
+mod layers;
 mod rig;
 mod sim;
+mod skin;
+mod worn_on;
 
 use bevy::asset::{AssetLoader, LoadContext, io::Reader};
 use bevy::camera::primitives::Aabb;
 use bevy::gltf::GltfSceneExtras;
+use bevy::math::DMat4;
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::mesh::{MeshVertexAttribute, VertexAttributeValues};
 use bevy::prelude::*;
@@ -39,8 +54,11 @@ use bevy::transform::TransformSystems;
 
 pub use config::OutfitConfig;
 use arms::{ClothArms, Nodes, PROBE, UnderArms};
+use cover::ClothCover;
 use rig::{CARRIED, ClothRig, NEAR};
 use sim::{ClothFeel, Solid, XpbdSim};
+use skin::{Carrier, ClothTies};
+use worn_on::{Bound, Met, worn_on};
 
 /// A garment's painted cloth freedom (`_CLOTH_FREEDOM` in the GLB): how far each vertex may swing,
 /// 0 (held) to 1 (not painted: the garment's own pins decide).
@@ -54,6 +72,61 @@ const SPACING: f64 = 0.036;
 const HANDLES_MOST: usize = 640;
 /// Flat sides each solid's shape is cut with.
 const SIDES: usize = 64;
+/// A handle is kept out of skin it was made no further than this from (metres), and under what lies over
+/// the garment within the second of it.
+const SKIN_WITHIN: f64 = 0.3;
+const OVER_WITHIN: f64 = 0.06;
+/// Cloth this much an arm's is its sleeve, and lies on it.
+const SLEEVE: f32 = 0.2;
+/// On a phone the skin under the cloth is known by points this much further apart.
+const LIGHT_SKIN: f64 = 1.4;
+
+/// How closely an outfit's cloth meets the skin under it. As a resource, the whole game's choice; on an
+/// [`Outfit`], that character's.
+#[derive(Resource, Reflect, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[reflect(Resource, Default)]
+pub enum SkinContact {
+    /// On an `Outfit`, as the game has it; for the game, `Light` on a phone or a tablet and `Full`
+    /// everywhere else.
+    #[default]
+    Automatic,
+    /// The cloth lies on the body's real skin, and every point of it that's drawn is kept outside.
+    Full,
+    /// The same with fewer points and every second frame: about half the work.
+    Light,
+    /// Only the outfit's own simple shapes round the body. The cheapest; skin shows through now and
+    /// then.
+    Off,
+}
+
+/// Whether this is a phone or a tablet.
+fn by_finger() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        static FINGER: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *FINGER.get_or_init(|| js_sys::eval("matchMedia('(pointer: coarse)').matches").is_ok_and(|v| v.as_bool() == Some(true)))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        cfg!(any(target_os = "android", target_os = "ios"))
+    }
+}
+
+/// How the cloth of the model at `entity` meets the skin: never `Automatic`.
+fn contact_of(world: &World, entity: Entity) -> SkinContact {
+    let mut at = Some(entity);
+    while let Some(e) = at {
+        match world.get::<Outfit>(e).map(|o| o.skin_contact) {
+            None | Some(SkinContact::Automatic) => at = world.get::<ChildOf>(e).map(ChildOf::parent),
+            Some(contact) => return contact,
+        }
+    }
+    match world.get_resource::<SkinContact>() {
+        None | Some(SkinContact::Automatic) if by_finger() => SkinContact::Light,
+        None | Some(SkinContact::Automatic) => SkinContact::Full,
+        Some(contact) => *contact,
+    }
+}
 
 /// Gives the models under this entity a Zetta outfit config from a file, or (`enabled: false`)
 /// turns their cloth off. Not needed for a model `z3d zetta import` brought in: its GLB carries its
@@ -65,11 +138,13 @@ pub struct Outfit {
     pub file: String,
     /// Whether the cloth runs.
     pub enabled: bool,
+    /// How closely the cloth meets the skin under it.
+    pub skin_contact: SkinContact,
 }
 
 impl Default for Outfit {
     fn default() -> Self {
-        Outfit { file: String::new(), enabled: true }
+        Outfit { file: String::new(), enabled: true, skin_contact: SkinContact::Automatic }
     }
 }
 
@@ -94,6 +169,9 @@ pub struct OutfitStatus {
     pub solids: u32,
     /// Scene units in a metre, as the outfit reads them.
     pub metre: f32,
+    /// How the cloth meets the skin (`Full`, `Light` or `Off`), and the points that skin is known by.
+    pub skin_contact: SkinContact,
+    pub skin: u32,
 }
 
 /// An outfit config file in assets/.
@@ -125,6 +203,8 @@ impl Plugin for OutfitPlugin {
     fn build(&self, app: &mut App) {
         app.register_type::<Outfit>()
             .register_type::<OutfitStatus>()
+            .register_type::<SkinContact>()
+            .init_resource::<SkinContact>()
             .init_asset::<OutfitFile>()
             .init_asset_loader::<OutfitFileLoader>()
             .add_systems(PostUpdate, (find_outfits, start_outfits, step_outfits).chain().after(TransformSystems::Propagate));
@@ -156,6 +236,24 @@ struct Live {
     entities: Vec<Entity>,
     nodes: Nodes,
     arms: Vec<BodyArms>,
+    /// The body's skeletons, for its skin.
+    skeletons: Vec<BodySkeleton>,
+    contact: SkinContact,
+}
+
+/// A skeleton that moves some of the body's skin: from the space a garment was bound in to the scene.
+struct BodySkeleton {
+    joints: Vec<Entity>,
+    inverse: Vec<Mat4>,
+    matrices: Vec<f32>,
+}
+
+/// What moves a mesh the cloth's skin was read from: one of the live `skeletons`, or it's one of the
+/// live `parts`, drawn before this one.
+#[derive(Clone, Copy)]
+enum From {
+    Skeleton(usize),
+    Part(usize),
 }
 
 /// One skeleton's arms, and where their probes are this frame.
@@ -167,6 +265,9 @@ struct BodyArms {
 struct LivePart {
     entity: Entity,
     mesh: Handle<Mesh>,
+    /// What it was before its cloth was made, to put back.
+    skinned: SkinnedMesh,
+    whole: Handle<Mesh>,
     joints: Vec<Entity>,
     inverse: Vec<Mat4>,
     rig: ClothRig,
@@ -186,6 +287,16 @@ struct LivePart {
     scale: f64,
     /// Which of the live `arms` this cloth is kept on the body's side of.
     arms: Option<usize>,
+    /// What moves each surface the cloth is kept out of (`XpbdSim::surfaces`), and the last pass over
+    /// what's drawn.
+    skins: Vec<Vec<From>>,
+    cover: Option<ClothCover>,
+    /// Every point where it's drawn now, in the scene, and how its normal and tangent have turned.
+    scene: Vec<f32>,
+    turned: Vec<[[f64; 3]; 2]>,
+    /// The normals again, where another garment is worn over this one.
+    met: bool,
+    scene_normal: Vec<f32>,
 }
 
 fn below(world: &World, entity: Entity) -> Vec<Entity> {
@@ -275,7 +386,24 @@ fn name_of(world: &World, entity: Entity) -> String {
     world.get::<Name>(entity).map_or_else(|| format!("{entity}"), |n| n.to_string())
 }
 
+/// Cloth whose skin contact was changed is taken off, to be made again.
+fn change_contact(world: &mut World) {
+    let mut runs = world.query::<(Entity, &OutfitRun)>();
+    let changed: Vec<Entity> = runs.iter(world).filter(|(e, run)| run.live.as_ref().is_some_and(|live| live.contact != contact_of(world, *e))).map(|(e, _)| e).collect();
+    for root in changed {
+        let mut run = world.get_mut::<OutfitRun>(root).unwrap();
+        run.tried = false;
+        let Some(live) = run.live.take() else { continue };
+        for part in live.parts {
+            if let Ok(mut e) = world.get_entity_mut(part.entity) {
+                e.insert((part.skinned, Mesh3d(part.whole)));
+            }
+        }
+    }
+}
+
 fn start_outfits(world: &mut World) {
+    change_contact(world);
     let waiting: Vec<Entity> = world.query::<(Entity, &OutfitRun)>().iter(world).filter(|(_, r)| !r.tried).map(|(e, _)| e).collect();
     for root in waiting {
         let config = world.get::<OutfitRun>(root).unwrap().config.clone();
@@ -380,20 +508,18 @@ fn carriers_of(world: &World, joints: &[Entity], trunk: &[u8]) -> Vec<u16> {
         .collect()
 }
 
-/// A garment mesh as it was bound: its points (rig space: the mesh's own), the bones that carry
-/// each, and its handles when it's cloth with something free on it.
+/// A garment mesh as it was bound (rig space: the mesh's own), and its handles when it's cloth with
+/// something free on it.
 struct Worn {
     entity: Entity,
     handle: Handle<Mesh>,
+    skinned: SkinnedMesh,
     joints: Vec<Entity>,
     inverse: Vec<Mat4>,
-    points: Vec<f32>,
-    bones: Vec<u16>,
-    shares: Vec<f32>,
+    bound: Bound,
     unit: f64,
     rig: Option<ClothRig>,
     freedom: Option<Vec<f32>>,
-    normals: Option<Vec<[f32; 3]>>,
     tangents: Option<Vec<[f32; 4]>>,
     morphs: bool,
 }
@@ -489,49 +615,10 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
             let skin = world.get::<SkinnedMesh>(entity).unwrap().clone();
             let Some(inverse) = binds.get(&skin.inverse_bindposes) else { return Ok(None) };
             let inverse: Vec<Mat4> = (0..skin.joints.len()).map(|k| inverse.get(k).copied().unwrap_or(Mat4::IDENTITY)).collect();
-            let (Some(VertexAttributeValues::Float32x3(positions)), Some(joints), Some(weights)) = (mesh.attribute(Mesh::ATTRIBUTE_POSITION), mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX), mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)) else { continue };
-            if positions.len() < 3 {
-                continue;
-            }
-            let joints: Vec<[u16; 4]> = match joints {
-                VertexAttributeValues::Uint16x4(v) => v.clone(),
-                VertexAttributeValues::Uint8x4(v) => v.iter().map(|c| c.map(u16::from)).collect(),
-                _ => continue,
-            };
-            let weights: Vec<[f32; 4]> = match weights {
-                VertexAttributeValues::Float32x4(v) => v.clone(),
-                VertexAttributeValues::Unorm8x4(v) => v.iter().map(|c| c.map(|x| f32::from(x) / 255.0)).collect(),
-                VertexAttributeValues::Unorm16x4(v) => v.iter().map(|c| c.map(|x| f32::from(x) / 65535.0)).collect(),
-                _ => continue,
-            };
-            let total = positions.len();
-            let points: Vec<f32> = positions.iter().flatten().copied().collect();
-            let mut bones = vec![0u16; total * 4];
-            let mut shares = vec![0f32; total * 4];
-            for i in 0..total {
-                let mut sum = 0f32;
-                for k in 0..4 {
-                    let share = weights[i][k].max(0.0);
-                    bones[i * 4 + k] = if share > 0.0 { joints[i][k] } else { 0 };
-                    shares[i * 4 + k] = share;
-                    sum += share;
-                }
-                if sum > 0.0 {
-                    for k in 0..4 {
-                        shares[i * 4 + k] /= sum;
-                    }
-                } else {
-                    shares[i * 4] = 1.0;
-                }
-            }
+            let Some(bound) = Bound::read(mesh) else { continue };
+            let total = bound.points.len() / 3;
             // Scene units in one of the garment's own: what its bones scale it by, as they stand.
-            let mut lead = 0;
-            for k in 1..4 {
-                if shares[k] > shares[lead] {
-                    lead = k;
-                }
-            }
-            let b = bones[lead] as usize;
+            let b = bound.lead(0);
             let matrix = skin.joints.get(b).map_or(Mat4::IDENTITY, |j| global(world, *j) * inverse.get(b).copied().unwrap_or(Mat4::IDENTITY));
             let unit = match scale_of(&matrix) {
                 u if u > 0.0 && u.is_finite() => u,
@@ -557,7 +644,7 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 }
                 let trunk: Vec<u8> = skin.joints.iter().map(|j| u8::from(world.get::<Name>(*j).is_some_and(|n| of_trunk(n.as_str())))).collect();
                 let carrier = carriers_of(world, &skin.joints, &trunk);
-                let built = rig::build(&rig::RigInput { points: &points, skin_index: &bones, skin_weight: &shares, pinned: &pinned, spacing: (SPACING * metre) / unit, most: HANDLES_MOST, trunk: Some(&trunk), carrier: Some(&carrier) });
+                let built = rig::build(&rig::RigInput { points: &bound.points, skin_index: &bound.bones, skin_weight: &bound.shares, pinned: &pinned, spacing: (SPACING * metre) / unit, most: HANDLES_MOST, trunk: Some(&trunk), carrier: Some(&carrier) });
                 // Nothing on it is free: it stays a skinned garment.
                 if built.count >= 3 && built.held.contains(&0) {
                     rig = Some(built);
@@ -567,17 +654,12 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 entity,
                 handle,
                 joints: skin.joints.clone(),
+                skinned: skin,
                 inverse,
-                points,
-                bones,
-                shares,
+                bound,
                 unit,
                 rig,
                 freedom,
-                normals: match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
-                    Some(VertexAttributeValues::Float32x3(v)) => Some(v.iter().map(|n| Vec3::from_array(*n).normalize_or(Vec3::Y).to_array()).collect()),
-                    _ => None,
-                },
                 tangents: match mesh.attribute(Mesh::ATTRIBUTE_TANGENT) {
                     Some(VertexAttributeValues::Float32x4(v)) => Some(v.clone()),
                     _ => None,
@@ -595,23 +677,18 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
         let mut more: Vec<Vec<f64>> = vec![Vec::new(); shapes.len()];
         for name in names {
             for w in worn.get(name).map_or(&[][..], Vec::as_slice) {
-                let mut into: std::collections::HashMap<u16, Option<(usize, Mat4)>> = std::collections::HashMap::new();
-                for i in 0..w.points.len() / 3 {
+                let mut into: std::collections::HashMap<usize, Option<(usize, Mat4)>> = std::collections::HashMap::new();
+                for i in 0..w.bound.points.len() / 3 {
                     if let Some(rig) = &w.rig {
                         let held = (i * NEAR..i * NEAR + NEAR).all(|k| rig.weights[k] <= 0.0 || rig.held[rig.near[k] as usize] != 0);
                         if !held {
                             continue;
                         }
                     }
-                    let mut lead = i * 4;
-                    for k in i * 4 + 1..i * 4 + 4 {
-                        if w.shares[k] > w.shares[lead] {
-                            lead = k;
-                        }
-                    }
-                    let to = *into.entry(w.bones[lead]).or_insert_with(|| {
+                    let lead = w.bound.lead(i);
+                    let to = *into.entry(lead).or_insert_with(|| {
                         // A bone with no solid of its own: the nearest above it that has one.
-                        let mut bone = w.joints.get(w.bones[lead] as usize).copied();
+                        let mut bone = w.joints.get(lead).copied();
                         while let Some(b) = bone {
                             if solid_of(b).is_some() {
                                 break;
@@ -623,7 +700,7 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                         Some((solid_of(b)?, w.inverse[at]))
                     });
                     let Some((solid, e)) = to else { continue };
-                    let p = e.transform_point3(Vec3::new(w.points[i * 3], w.points[i * 3 + 1], w.points[i * 3 + 2]));
+                    let p = e.transform_point3(Vec3::from_slice(&w.bound.points[i * 3..i * 3 + 3]));
                     more[solid].extend([p.x as f64, p.y as f64, p.z as f64]);
                 }
             }
@@ -665,12 +742,38 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
     let mut body_arms: Vec<BodyArms> = Vec::new();
     let mut looked: Vec<(Vec<Entity>, Option<usize>)> = Vec::new();
 
+    // THE BODY ITSELF, for its skin: the meshes the config names, or every skinned mesh that's no
+    // garment's where one of those isn't there.
+    let contact = contact_of(world, root);
+    status.skin_contact = contact;
+    let light = contact == SkinContact::Light;
+    let mut skeletons: Vec<BodySkeleton> = Vec::new();
+    let mut bodies: Vec<(Bound, Vec<Entity>, Vec<Mat4>)> = Vec::new();
+    if contact != SkinContact::Off {
+        let mut clothes: std::collections::HashSet<Entity> = worn.values().flatten().map(|w| w.entity).collect();
+        clothes.extend(config.garments.iter().filter_map(|g| named(world, &all, &g.mesh)).flat_map(|node| below(world, node)));
+        let bare = |e: &Entity| world.get::<SkinnedMesh>(*e).is_some() && !clothes.contains(e);
+        let nodes: Vec<Entity> = config.body_meshes.iter().filter_map(|name| named(world, &all, name)).collect();
+        let whose: std::collections::HashSet<Entity> = nodes.iter().flat_map(|node| below(world, *node)).filter(|e| bare(e)).collect();
+        let every = nodes.len() < config.body_meshes.len() || whose.is_empty();
+        for e in all.iter().filter(|e| bare(e) && (every || whose.contains(e))) {
+            let Some(mesh) = world.get::<Mesh3d>(*e).map(|m| meshes.get(&m.0)) else { continue };
+            let skin = world.get::<SkinnedMesh>(*e).unwrap();
+            let (Some(mesh), Some(inverse)) = (mesh, binds.get(&skin.inverse_bindposes)) else { return Ok(None) };
+            let Some(bound) = Bound::read(mesh) else { continue };
+            bodies.push((bound, skin.joints.clone(), (0..skin.joints.len()).map(|k| inverse.get(k).copied().unwrap_or(Mat4::IDENTITY)).collect()));
+        }
+    }
+
     // THE CLOTHS.
     struct Made {
         worn_key: String,
         index: usize,
         sim: XpbdSim,
         arms: Option<usize>,
+        skins: Vec<Vec<From>>,
+        smooth: Option<draw::SmoothDraw>,
+        met: bool,
     }
     let mut made: Vec<Made> = Vec::new();
     for garment in &cloth_garments {
@@ -707,7 +810,78 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 Some(UnderArms { under, solids, count: arms.count })
             });
             let arms = known.filter(|_| under.is_some());
-            let mut sim = XpbdSim::new(rig, &feel, solids.clone(), w.unit, sim::handle_freedom(rig, w.freedom.as_deref()), under);
+
+            // THE SKIN IT LIES ON, AND WHAT LIES ON IT. A robe isn't tied to the arms: they're outside it,
+            // and have their own say (`arms.rs`); a sleeve is, to its own.
+            let mut surfaces: Vec<ClothTies> = Vec::new();
+            let mut skins: Vec<Vec<From>> = Vec::new();
+            if contact != SkinContact::Off {
+                let trunk: Vec<u8> = w.joints.iter().map(|j| u8::from(world.get::<Name>(*j).is_some_and(|n| of_trunk(n.as_str())))).collect();
+                let limb = carriers_of(world, &w.joints, &trunk);
+                let arm_limbs: std::collections::HashSet<u16> = known.map_or_else(Default::default, |a| joints.iter().zip(&limb).filter(|(j, _)| j.is_some_and(|j| body_arms[a].arms.is_upper_arm(j))).map(|(_, l)| *l).collect());
+                let is_arm = |l: u16| arm_limbs.contains(&l);
+                let sleeve: Vec<bool> = (0..rig.count).map(|n| (n * CARRIED..n * CARRIED + CARRIED).filter(|k| rig.shares[*k] > 0.0 && is_arm(limb[rig.bones[*k] as usize])).map(|k| rig.shares[k]).sum::<f32>() > SLEEVE).collect();
+                let barred = |n: usize, l: u16| arms.is_some() && is_arm(l) && !sleeve[n];
+
+                // What it meets, each with what moves it: the body, and the garments it's worn over (where
+                // they were last drawn, for those that are cloth).
+                let mut from: Vec<From> = Vec::new();
+                let mut met = |bound, theirs: &[Entity], inverse: &[Mat4], part: Option<usize>| -> Option<Met> {
+                    let (b, at) = theirs.iter().enumerate().find_map(|(b, j)| Some((b, w.joints.iter().position(|o| o == j)?)))?;
+                    let into = w.inverse[at].as_dmat4().inverse() * inverse[b].as_dmat4();
+                    let into = (!is_nothing(&into, metre / w.unit)).then_some(into);
+                    let remap = theirs
+                        .iter()
+                        .map(|j| {
+                            let name = world.get::<Name>(*j);
+                            w.joints.iter().position(|o| o == j).or_else(|| w.joints.iter().position(|o| name.is_some() && world.get::<Name>(*o) == name)).unwrap_or(0)
+                        })
+                        .collect();
+                    from.push(part.map_or_else(
+                        || {
+                            let back = into.map_or(Mat4::IDENTITY, |into| into.inverse().as_mat4());
+                            let inverse: Vec<Mat4> = if into.is_some() { inverse.iter().map(|m| *m * back).collect() } else { inverse.to_vec() };
+                            let known = skeletons.iter().position(|s| s.joints == theirs && s.inverse == inverse);
+                            From::Skeleton(known.unwrap_or_else(|| {
+                                skeletons.push(BodySkeleton { joints: theirs.to_vec(), matrices: vec![0.0; inverse.len() * 16], inverse });
+                                skeletons.len() - 1
+                            }))
+                        },
+                        From::Part,
+                    ));
+                    Some(Met { mesh: bound, remap, into, drawn: part.is_some() })
+                };
+                let body: Vec<Met> = bodies.iter().filter_map(|(bound, joints, inverse)| met(bound, joints, inverse, None)).collect();
+                let mut unders: Vec<Met> = Vec::new();
+                for name in &garment.over {
+                    for (at, under) in worn.get(name).map_or(&[][..], Vec::as_slice).iter().enumerate() {
+                        let part = made.iter().position(|m| m.worn_key == *name && m.index == at && m.smooth.is_some());
+                        if under.rig.is_some() && part.is_none() {
+                            continue;
+                        }
+                        unders.extend(met(&under.bound, &under.joints, &under.inverse, part));
+                    }
+                }
+                let skeleton = worn_on::Skeleton {
+                    places: w.inverse.iter().map(|m| m.as_dmat4().inverse().w_axis.truncate()).collect(),
+                    next: w.joints.iter().map(|j| world.get::<Children>(*j).map_or_else(Vec::new, |c| c.iter().filter_map(|c| w.joints.iter().position(|j| *j == c)).collect())).collect(),
+                    limb: &limb,
+                    is_arm: &is_arm,
+                };
+                if let Some(on) = worn_on(&body, &w.bound, &unders, &skeleton, metre / w.unit, if light { LIGHT_SKIN } else { 1.0 }) {
+                    if let Some((over, of)) = on.over {
+                        surfaces.push(ClothTies::new(over, &rig.rest, (OVER_WITHIN * metre) / w.unit, &barred));
+                        skins.push(of.iter().map(|b| from[*b]).collect());
+                    }
+                    surfaces.push(ClothTies::new(on.under, &rig.rest, (SKIN_WITHIN * metre) / w.unit, &barred));
+                    skins.push(from.clone());
+                }
+                for part in from.iter().filter_map(|f| if let From::Part(p) = f { Some(*p) } else { None }) {
+                    made[part].met = true;
+                }
+                status.skin += surfaces.iter().map(|ties| ties.skin.count as u32).sum::<u32>();
+            }
+            let mut sim = XpbdSim::new(rig, &feel, solids.clone(), w.unit, sim::handle_freedom(rig, w.freedom.as_deref()), under, surfaces);
             // Where each handle was fitted against each solid: both as the body was bound.
             let mut places = vec![0f32; rig.count * 3];
             let matrices: Vec<Mat4> = w.joints.iter().zip(&w.inverse).map(|(j, i)| global(world, *j) * *i).collect();
@@ -733,7 +907,8 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
                 }
                 sim.fit(c, &places);
             }
-            made.push(Made { worn_key: garment.mesh.clone(), index, sim, arms });
+            let smooth = if w.morphs { None } else { draw::SmoothDraw::new(rig, &w.bound.points) };
+            made.push(Made { worn_key: garment.mesh.clone(), index, sim, arms, skins, smooth, met: false });
         }
     }
     if made.is_empty() {
@@ -743,12 +918,16 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
 
     // THE COPY THAT IS DRAWN: the garment's own mesh with no skeleton, written each frame.
     let mut parts = Vec::new();
-    for Made { worn_key, index, sim, arms } in made {
+    for Made { worn_key, index, sim, arms, skins, smooth, met } in made {
         let w = worn.get_mut(&worn_key).unwrap().swap_remove_placeholder(index);
         let rig = w.rig.unwrap();
-        let smooth = if w.morphs { None } else { draw::SmoothDraw::new(&rig, &w.points) };
+        let Bound { points, normals, index, .. } = w.bound;
+        let cover = smooth.as_ref().and_then(|_| {
+            let ties: Vec<&ClothTies> = sim.surfaces().collect();
+            ClothCover::new(&rig, &points, index.as_deref(), &ties, metre / w.unit, if light { cover::LIGHT } else { cover::FULL })
+        });
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let Some(mut copy) = meshes.get(&w.handle).cloned() else { continue };
+        let Some(mut copy) = meshes.get(&w.handle).cloned() else { return Err("one of its meshes is gone".into()) };
         copy.remove_attribute(Mesh::ATTRIBUTE_JOINT_INDEX);
         copy.remove_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT);
         let mesh = meshes.add(copy);
@@ -756,7 +935,7 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
         status.meshes += 1;
         status.handles += rig.count as u32;
         status.held += rig.held.iter().filter(|h| **h != 0).count() as u32;
-        status.vertices += (w.points.len() / 3) as u32;
+        status.vertices += (points.len() / 3) as u32;
         status.tied += smooth.as_ref().map_or(0, |s| s.tied as u32);
         let used: Vec<u16> = {
             let mut seen = Vec::new();
@@ -772,12 +951,20 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
         parts.push(LivePart {
             entity: w.entity,
             mesh,
+            skinned: w.skinned,
+            whole: w.handle,
             joints: w.joints,
             inverse: w.inverse,
             sim,
             used,
-            points: w.points,
-            normals: w.normals,
+            scene: vec![0.0; points.len()],
+            turned: vec![[[0.0; 3]; 2]; points.len() / 3],
+            scene_normal: if met && normals.is_some() { vec![0.0; points.len()] } else { Vec::new() },
+            met,
+            skins,
+            cover,
+            points,
+            normals,
             tangents: w.tangents,
             smooth,
             matrices: vec![0.0; joints * 16],
@@ -792,13 +979,27 @@ fn build(world: &mut World, root: Entity, config: &OutfitConfig) -> Result<Optio
     }
     status.state = "running".into();
     let ground = config.ground.map(|g| root_at.y as f64 + g * root_up);
-    let mut live = Live { solids_now: vec![0.0; solid_bones.len() * 16], solid_bones, parts, ground, entities: all, nodes, arms: body_arms };
+    let mut live = Live { solids_now: vec![0.0; solid_bones.len() * 16], solid_bones, parts, ground, entities: all, nodes, arms: body_arms, skeletons, contact };
     let transforms = |e: Entity| global(world, e);
     carry(&mut live, &transforms);
-    for part in &mut live.parts {
+    // One garment after another: one worn over another meets it where it has just been drawn.
+    for n in 0..live.parts.len() {
+        let (before, rest) = live.parts.split_at_mut(n);
+        let part = &mut rest[0];
+        pose_skins(part, before, &live.skeletons, true);
+        if let Some(cover) = &mut part.cover {
+            cover.forget();
+        }
         part.sim.reset(&part.base, &live.solids_now, live.ground, part.arms.map(|a| &live.arms[a].now[..]));
+        place_points(part, 0.0);
     }
     Ok(Some((Some(live), status)))
+}
+
+/// Whether a matrix leaves a space `size` units to the metre as it is.
+fn is_nothing(matrix: &DMat4, size: f64) -> bool {
+    let nothing = DMat4::IDENTITY.to_cols_array();
+    matrix.to_cols_array().iter().zip(nothing).enumerate().all(|(i, (v, one))| (v - one).abs() < if (12..15).contains(&i) { 1e-4 * size } else { 1e-4 })
 }
 
 /// Takes the worn mesh at `index` out of the list, leaving a hollow one in its place so the other
@@ -812,15 +1013,13 @@ impl SwapOut for Vec<Worn> {
         let hollow = Worn {
             entity: Entity::PLACEHOLDER,
             handle: Handle::default(),
+            skinned: SkinnedMesh::default(),
             joints: Vec::new(),
             inverse: Vec::new(),
-            points: Vec::new(),
-            bones: Vec::new(),
-            shares: Vec::new(),
+            bound: Bound { points: Vec::new(), bones: Vec::new(), shares: Vec::new(), normals: None, index: None },
             unit: 1.0,
             rig: None,
             freedom: None,
-            normals: None,
             tangents: None,
             morphs: false,
         };
@@ -836,6 +1035,11 @@ fn carry(live: &mut Live, global: &dyn Fn(Entity) -> Mat4) {
     let entities = &live.entities;
     for body in &mut live.arms {
         body.arms.read(&live.nodes, &|n| global(entities[n]).w_axis.truncate().to_array().map(f64::from), &mut body.now);
+    }
+    for skeleton in &mut live.skeletons {
+        for (matrix, (joint, inverse)) in skeleton.matrices.chunks_exact_mut(16).zip(skeleton.joints.iter().zip(&skeleton.inverse)) {
+            matrix.copy_from_slice(&(global(*joint) * *inverse).to_cols_array());
+        }
     }
     for part in &mut live.parts {
         for (k, (joint, inverse)) in part.joints.iter().zip(&part.inverse).enumerate() {
@@ -941,6 +1145,73 @@ fn handle_matrices(part: &mut LivePart) {
     }
 }
 
+/// Puts the skin a garment is kept out of where the body has it now. `before`: the parts drawn before it.
+/// `anew`: the cloth starts again.
+fn pose_skins(part: &mut LivePart, before: &[LivePart], skeletons: &[BodySkeleton], anew: bool) {
+    for (ties, from) in part.sim.surfaces_mut().zip(&part.skins) {
+        let carriers: Vec<Carrier> = from
+            .iter()
+            .map(|from| match from {
+                From::Skeleton(s) => Carrier::Bones(&skeletons[*s].matrices),
+                From::Part(p) => Carrier::Drawn { at: &before[*p].scene, normal: (!before[*p].scene_normal.is_empty()).then_some(&before[*p].scene_normal) },
+            })
+            .collect();
+        ties.skin.pose(&carriers, anew);
+    }
+}
+
+/// Puts every point of a garment on its handles where the solver has them, and the ones that ended up
+/// under the skin back over it. `dt`: seconds since the last time.
+fn place_points(part: &mut LivePart, dt: f64) {
+    handle_matrices(part);
+    if let Some(smooth) = &mut part.smooth {
+        smooth.update(&part.sim.at);
+    }
+    for i in 0..part.turned.len() {
+        let rest_normal = part.normals.as_ref().map_or([0.0, 1.0, 0.0], |n| n[i]);
+        let rest_tangent = part.tangents.as_ref().map_or([1.0, 0.0, 0.0, 1.0], |t| t[i]);
+        let mut dirs = [[rest_normal[0] as f64, rest_normal[1] as f64, rest_normal[2] as f64], [rest_tangent[0] as f64, rest_tangent[1] as f64, rest_tangent[2] as f64]];
+        let place = match part.smooth.as_ref().and_then(|s| s.point(i, &mut dirs)) {
+            Some(x) => x,
+            None => {
+                // Tied to no triangle: the handles' skin.
+                let p = [part.points[i * 3] as f64, part.points[i * 3 + 1] as f64, part.points[i * 3 + 2] as f64];
+                let rest = dirs;
+                let mut x = [0f64; 3];
+                dirs = [[0.0; 3]; 2];
+                for k in i * NEAR..i * NEAR + NEAR {
+                    let w = part.rig.weights[k] as f64;
+                    if w <= 0.0 {
+                        continue;
+                    }
+                    let o = part.rig.near[k] as usize * 16;
+                    let h = |j: usize| part.handle_matrices[o + j] as f64;
+                    for a in 0..3 {
+                        x[a] += w * (h(a) * p[0] + h(4 + a) * p[1] + h(8 + a) * p[2] + h(12 + a));
+                        for (d, r) in dirs.iter_mut().zip(&rest) {
+                            d[a] += w * (h(a) * r[0] + h(4 + a) * r[1] + h(8 + a) * r[2]);
+                        }
+                    }
+                }
+                x
+            }
+        };
+        for a in 0..3 {
+            part.scene[i * 3 + a] = place[a] as f32;
+        }
+        part.turned[i] = dirs;
+        if part.met && part.normals.is_some() {
+            for a in 0..3 {
+                part.scene_normal[i * 3 + a] = dirs[0][a] as f32;
+            }
+        }
+    }
+    if let Some(cover) = &mut part.cover {
+        let ties: Vec<&ClothTies> = part.sim.surfaces().collect();
+        cover.settle(&mut part.scene, &ties, &part.sim.pressed, part.scale, dt);
+    }
+}
+
 fn step_outfits(mut runs: Query<&mut OutfitRun>, transforms: Query<&GlobalTransform>, time: Res<Time>, mut meshes: ResMut<Assets<Mesh>>, mut bounds: Query<&mut Aabb>, mut commands: Commands) {
     let dt = time.delta_secs_f64();
     let global = |e: Entity| transforms.get(e).map_or(Mat4::IDENTITY, GlobalTransform::to_matrix);
@@ -948,62 +1219,29 @@ fn step_outfits(mut runs: Query<&mut OutfitRun>, transforms: Query<&GlobalTransf
         let Some(live) = run.live.as_mut() else { continue };
         carry(live, &global);
         let ground = live.ground;
-        for part in &mut live.parts {
+        for n in 0..live.parts.len() {
+            let (before, rest) = live.parts.split_at_mut(n);
+            let part = &mut rest[0];
+            pose_skins(part, before, &live.skeletons, false);
             part.sim.step(dt, &part.base, &live.solids_now, ground, part.arms.map(|a| &live.arms[a].now[..]));
-            handle_matrices(part);
-            if let Some(smooth) = &mut part.smooth {
-                smooth.update(&part.sim.at);
-            }
+            place_points(part, dt);
             let Ok(transform) = transforms.get(part.entity) else { continue };
             let Some(mut mesh) = meshes.get_mut(&part.mesh) else { continue };
             let to_local = transform.affine().inverse();
             let normal_to_local = Mat3::from(transform.affine().matrix3).transpose();
-            let total = part.points.len() / 3;
             let (mut low, mut high) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            let mut places = Vec::with_capacity(total);
-            let mut turned: Vec<[[f64; 3]; 2]> = Vec::with_capacity(total);
-            for i in 0..total {
-                let rest_normal = part.normals.as_ref().map_or([0.0, 1.0, 0.0], |n| n[i]);
-                let rest_tangent = part.tangents.as_ref().map_or([1.0, 0.0, 0.0, 1.0], |t| t[i]);
-                let mut dirs = [[rest_normal[0] as f64, rest_normal[1] as f64, rest_normal[2] as f64], [rest_tangent[0] as f64, rest_tangent[1] as f64, rest_tangent[2] as f64]];
-                let world = match part.smooth.as_ref().and_then(|s| s.point(i, &mut dirs)) {
-                    Some(x) => x,
-                    None => {
-                        // Tied to no triangle: the handles' skin.
-                        let p = [part.points[i * 3] as f64, part.points[i * 3 + 1] as f64, part.points[i * 3 + 2] as f64];
-                        let rest = dirs;
-                        let mut x = [0f64; 3];
-                        dirs = [[0.0; 3]; 2];
-                        for k in i * NEAR..i * NEAR + NEAR {
-                            let w = part.rig.weights[k] as f64;
-                            if w <= 0.0 {
-                                continue;
-                            }
-                            let o = part.rig.near[k] as usize * 16;
-                            let h = |j: usize| part.handle_matrices[o + j] as f64;
-                            for a in 0..3 {
-                                x[a] += w * (h(a) * p[0] + h(4 + a) * p[1] + h(8 + a) * p[2] + h(12 + a));
-                                for (d, r) in dirs.iter_mut().zip(&rest) {
-                                    d[a] += w * (h(a) * r[0] + h(4 + a) * r[1] + h(8 + a) * r[2]);
-                                }
-                            }
-                        }
-                        x
-                    }
-                };
-                let local = to_local.transform_point3(Vec3::new(world[0] as f32, world[1] as f32, world[2] as f32));
-                low = low.min(local);
-                high = high.max(local);
-                places.push(local.to_array());
-                turned.push(dirs);
-            }
             if let Some(VertexAttributeValues::Float32x3(out)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) {
-                out.copy_from_slice(&places);
+                for (out, place) in out.iter_mut().zip(part.scene.chunks_exact(3)) {
+                    let local = to_local.transform_point3(Vec3::from_slice(place));
+                    low = low.min(local);
+                    high = high.max(local);
+                    *out = local.to_array();
+                }
             }
             if part.normals.is_some()
                 && let Some(VertexAttributeValues::Float32x3(out)) = mesh.attribute_mut(Mesh::ATTRIBUTE_NORMAL)
             {
-                for (out, dirs) in out.iter_mut().zip(&turned) {
+                for (out, dirs) in out.iter_mut().zip(&part.turned) {
                     let n = normal_to_local * Vec3::new(dirs[0][0] as f32, dirs[0][1] as f32, dirs[0][2] as f32);
                     *out = n.normalize_or(Vec3::Y).to_array();
                 }
@@ -1011,7 +1249,7 @@ fn step_outfits(mut runs: Query<&mut OutfitRun>, transforms: Query<&GlobalTransf
             if part.tangents.is_some()
                 && let Some(VertexAttributeValues::Float32x4(out)) = mesh.attribute_mut(Mesh::ATTRIBUTE_TANGENT)
             {
-                for (out, dirs) in out.iter_mut().zip(&turned) {
+                for (out, dirs) in out.iter_mut().zip(&part.turned) {
                     let t = (normal_to_local * Vec3::new(dirs[1][0] as f32, dirs[1][1] as f32, dirs[1][2] as f32)).normalize_or(Vec3::X);
                     *out = [t.x, t.y, t.z, out[3]];
                 }
@@ -1024,6 +1262,167 @@ fn step_outfits(mut runs: Query<&mut OutfitRun>, transforms: Query<&GlobalTransf
                         commands.entity(part.entity).try_insert(aabb);
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::mesh::{Indices, PrimitiveTopology};
+
+    use super::*;
+
+    /// A dressed character's run as the platform's loader made it in three.js, played again here from the
+    /// same mesh, bones and movement.
+    ///
+    /// A folder has `outfit.json` (the character's config), `run.bin` (numbers of four bytes) and
+    /// `run.json`: `names` and `parents` of the nodes, `meshes` (each `[from, count]` into the numbers),
+    /// `matrices` (every node's place in the scene, frame by frame), and where every point of each of the
+    /// `cloths` was drawn in every frame, from `full`, `light` and `off` on.
+    struct Recorded {
+        about: serde_json::Value,
+        numbers: Vec<u8>,
+        config: OutfitConfig,
+    }
+
+    impl Recorded {
+        fn read(folder: &std::path::Path) -> Recorded {
+            let json = |name: &str| serde_json::from_str(&std::fs::read_to_string(folder.join(name)).unwrap()).unwrap();
+            Recorded { about: json("run.json"), numbers: std::fs::read(folder.join("run.bin")).unwrap(), config: OutfitConfig::parse(&json("outfit.json")).unwrap() }
+        }
+
+        fn floats(&self, from: usize, count: usize) -> Vec<f32> {
+            self.numbers[from * 4..(from + count) * 4].as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
+        }
+
+        fn list(&self, of: &serde_json::Value) -> Option<Vec<f32>> {
+            Some(self.floats(of[0].as_u64()? as usize, of[1].as_u64()? as usize))
+        }
+
+        fn number(&self, key: &str) -> usize {
+            self.about[key].as_u64().unwrap() as usize
+        }
+
+        /// Every node's place in the scene in one frame.
+        fn matrices(&self, frame: usize, nodes: usize) -> Vec<Mat4> {
+            self.floats(self.about["matrices"][0].as_u64().unwrap() as usize + frame * nodes * 16, nodes * 16).as_chunks::<16>().0.iter().map(Mat4::from_cols_array).collect()
+        }
+
+        /// The character as a loaded GLB has it: its nodes, and the mesh of each a child of its node.
+        fn spawn(&self, world: &mut World) -> (Vec<Entity>, Vec<(Entity, usize)>) {
+            let names = self.about["names"].as_array().unwrap();
+            let nodes: Vec<Entity> = names.iter().map(|name| world.spawn((Name::new(name.as_str().unwrap().to_owned()), GlobalTransform::default())).id()).collect();
+            for (node, parent) in nodes.iter().zip(self.about["parents"].as_array().unwrap()) {
+                if let Some(parent) = parent.as_u64() {
+                    world.entity_mut(*node).insert(ChildOf(nodes[parent as usize]));
+                }
+            }
+            let mut meshes = Vec::new();
+            for made in self.about["meshes"].as_array().unwrap() {
+                let read = |key: &str| self.list(&made[key]);
+                let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, default());
+                mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, read("points").unwrap().as_chunks::<3>().0.to_vec());
+                if let Some(normals) = read("normals") {
+                    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals.as_chunks::<3>().0.to_vec());
+                }
+                if let Some(freedom) = read("freedom") {
+                    mesh.insert_attribute(ATTRIBUTE_CLOTH_FREEDOM, freedom);
+                }
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_INDEX, VertexAttributeValues::Uint16x4(read("joints").unwrap().as_chunks::<4>().0.iter().map(|j| j.map(|j| j as u16)).collect()));
+                mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, read("weights").unwrap().as_chunks::<4>().0.to_vec());
+                if let Some(index) = read("index") {
+                    mesh.insert_indices(Indices::U32(index.iter().map(|i| i.to_bits()).collect()));
+                }
+                let inverse: Vec<Mat4> = read("inverse").unwrap().as_chunks::<16>().0.iter().map(Mat4::from_cols_array).collect();
+                let inverse_bindposes = world.resource_mut::<Assets<SkinnedMeshInverseBindposes>>().add(SkinnedMeshInverseBindposes::from(inverse));
+                let joints = made["bones"].as_array().unwrap().iter().map(|b| nodes[b.as_u64().unwrap() as usize]).collect();
+                let mesh = world.resource_mut::<Assets<Mesh>>().add(mesh);
+                let node = made["node"].as_u64().unwrap() as usize;
+                meshes.push((world.spawn((Mesh3d(mesh), SkinnedMesh { inverse_bindposes, joints }, GlobalTransform::default(), ChildOf(nodes[node]))).id(), node));
+            }
+            (nodes, meshes)
+        }
+    }
+
+    /// `Z3D_OUTFIT_CHARACTERS=<folder of recordings> cargo test -p z3d_engine replay_characters -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs recordings of the platform's loader"]
+    fn replay_characters_recorded_from_three_js() {
+        let folder = std::env::var("Z3D_OUTFIT_CHARACTERS").expect("Z3D_OUTFIT_CHARACTERS is the folder the recordings are in");
+        let mut runs: Vec<_> = std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).filter(|p| p.join("run.json").exists()).collect();
+        runs.sort();
+        for path in runs {
+            let run = Recorded::read(&path);
+            for (contact, key) in [(SkinContact::Off, "off"), (SkinContact::Light, "light"), (SkinContact::Full, "full")] {
+                let mut world = World::new();
+                world.init_resource::<Assets<Mesh>>();
+                world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+                world.init_resource::<Time>();
+                world.insert_resource(contact);
+                let (nodes, meshes) = run.spawn(&mut world);
+                let place = |world: &mut World, frame: usize| {
+                    let matrices = run.matrices(frame, nodes.len());
+                    for (entity, node) in nodes.iter().copied().zip(0..).chain(meshes.iter().copied()) {
+                        *world.get_mut::<GlobalTransform>(entity).unwrap() = GlobalTransform::from(matrices[node]);
+                    }
+                };
+                place(&mut world, 0);
+                attach(&mut world, nodes[0], Ok(run.config.clone()));
+                let began = std::time::Instant::now();
+                start_outfits(&mut world);
+                let made = began.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(world.get::<OutfitStatus>(nodes[0]).unwrap().state, "running");
+
+                let cloths: Vec<Entity> = run.about["cloths"].as_array().unwrap().iter().map(|name| meshes.iter().find(|(_, node)| run.about["names"][*node] == *name).unwrap().0).collect();
+                let metre = run.about["metre"].as_f64().unwrap();
+                let mut from = run.number(key);
+                let mut apart: Vec<f64> = Vec::new();
+                let mut spent = 0.0;
+                let mut start = 0.0f64;
+                // Of every number drawn: two builds that give the same one drew the same cloth, bit for bit.
+                let mut sum = 0xcbf2_9ce4_8422_2325_u64;
+                let frames = run.number("frames");
+                for frame in 0..frames {
+                    place(&mut world, frame);
+                    world.resource_mut::<Time>().advance_by(std::time::Duration::from_secs_f64(if frame == 0 { 0.0 } else { 1.0 / 60.0 }));
+                    if frame > 0 {
+                        let began = std::time::Instant::now();
+                        world.run_system_once(step_outfits).unwrap();
+                        spent += began.elapsed().as_secs_f64() * 1000.0;
+                    }
+                    let live = world.get::<OutfitRun>(nodes[0]).unwrap().live.as_ref().unwrap();
+                    for cloth in &cloths {
+                        let part = live.parts.iter().find(|p| p.entity == *cloth).unwrap();
+                        let theirs = run.floats(from, part.scene.len());
+                        from += theirs.len();
+                        let mesh = world.resource::<Assets<Mesh>>().get(&part.mesh).unwrap();
+                        for attribute in [Mesh::ATTRIBUTE_POSITION, Mesh::ATTRIBUTE_NORMAL] {
+                            let Some(VertexAttributeValues::Float32x3(drawn)) = mesh.attribute(attribute) else { continue };
+                            // Drawn from the second frame on: until a step, the mesh is the one it was copied from.
+                            sum = drawn.as_flattened().iter().fold(sum, |sum, v| (sum ^ v.to_bits() as u64).wrapping_mul(0x0100_0000_01b3));
+                        }
+                        for (a, b) in part.scene.as_chunks::<3>().0.iter().zip(theirs.as_chunks::<3>().0) {
+                            let d = Vec3::from_array(*a).distance(Vec3::from_array(*b)) as f64 / metre * 1000.0;
+                            assert!(d.is_finite());
+                            apart.push(d);
+                            if frame == 0 {
+                                start = start.max(d);
+                            }
+                        }
+                    }
+                }
+                let mean = apart.iter().sum::<f64>() / apart.len() as f64;
+                apart.sort_by(f64::total_cmp);
+                println!(
+                    "{:<24} {key:<6} mm apart: mean {mean:7.3}  median {:7.3}  99th {:7.3}  most {:8.3}  at the start {start:7.4} | {:5.2} ms a frame, {made:4.0} ms to make | {sum:016x}",
+                    path.file_name().unwrap().to_string_lossy(),
+                    apart[apart.len() / 2],
+                    apart[apart.len() * 99 / 100],
+                    apart[apart.len() - 1],
+                    spent / (frames - 1) as f64
+                );
             }
         }
     }

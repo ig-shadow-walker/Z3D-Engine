@@ -2,6 +2,7 @@ import { PROBE } from './cloth-arms'
 import { freedomPull } from './cloth-freedom'
 import type { ClothRig } from './cloth-rig'
 import type { ClothFeel, ClothSim, Solid } from './cloth-sim'
+import { PLANE, seekSkin, skinUnder, TIES, type ClothTies } from './cloth-skin'
 
 /**
  * THE CLOTH ENGINE (Aryan, 2026-12-17) — the method game engines use for cloth (Unreal's Chaos Cloth,
@@ -27,6 +28,9 @@ import type { ClothFeel, ClothSim, Solid } from './cloth-sim'
  *    towards the body the less free it is (Unreal's "animation drive").
  *  - SOLIDS LAST: no handle inside a limb or the trunk — the same solids, fitted the same way (a handle
  *    the garment was MADE inside a solid may stay as deep as it was made), with a little friction.
+ *  - THE REAL SKIN after them (2026-12-27, `cloth-skin.ts`): each handle knows which skin it lies over on
+ *    each of the two limbs nearest it, and stays on the outside of it — the skin as it is bent now, a shirt
+ *    or a boot as much as a leg; and inside of what lies over the garment.
  *
  * Motion is damped against the body's own (a coat on a body walking forward is not dragged back by its
  * damping) and a little by the air. Small steps (1/240 s) rather than many passes: the steadier of the
@@ -70,8 +74,28 @@ const ARM_PUSH = 0.01
  * its hollows: a hand lying in one was outside the skin and inside the hull, and the cloth stood off over it.
  */
 const ARM_GIVE = 0.02
+/**
+ * How far off the real skin cloth stays (metres), less where it was made nearer: no less than the second.
+ * Closer than off a solid: the skin has no hollows a hull would bridge.
+ */
+const SKIN_CLEAR = 0.008
+const SKIN_LEAST = 0.002
+/** The most the skin moves cloth that is under it in one small step (metres). */
+const SKIN_PUSH = 0.02
+/** Skin whose nearest place is this many spacings aside of a handle is under it all the same; from there to the second, less and less. */
+const SKIN_ASIDE = 1.5
+const SKIN_BESIDE = 4
+/** The same for what lies over the garment: cloth beside a belt stands out past it, as it should. */
+const OVER_ASIDE = 0.8
+const OVER_BESIDE = 2
 /** A frame in which the body jumps further than this (metres) starts the cloth again: a cut, not motion. */
 const JUMP = 0.75
+/**
+ * How far into a solid (metres) a handle may be that some skin is known under: the skin says where it lies,
+ * and the solid, which is rounder than the limb, only what has gone right into it. Without that much between
+ * them the two pushed by turns, and slow cloth trembled.
+ */
+const SOLID_SPARE = 0.008
 /** Passes finding each handle's turn from its neighbours. */
 const TURN_PASSES = 3
 
@@ -84,6 +108,14 @@ export function createXpbdSim(
   freedom: Float32Array | null = null,
   /** The arms (`cloth-arms.ts`): the handles they stay outside of, and the solids that are theirs, which those handles then leave alone. */
   arms: { under: Uint8Array; solids: Uint8Array; count: number } | null = null,
+  /**
+   * The surfaces the cloth stays on the outside of (`cloth-skin.ts`), the one with the last word last, posed
+   * before each `step` and `reset`; and which solids they stand for, that handles tied to them are let into a little (`SOLID_SPARE`).
+   */
+  surfaces: {
+    ties: ReadonlyArray<ClothTies>
+    solids: Uint8Array
+  } | null = null,
 ): ClothSim {
   const count = rig.count
   const metre = feel.metre
@@ -96,6 +128,7 @@ export function createXpbdSim(
   const baseNow = new Float32Array(count * 3)
   const baseStepBefore = new Float32Array(count * 3)
   const touched = new Uint8Array(count)
+  const pressed = new Uint8Array(count)
   /** How far each handle went this step: the solids it may have gone clean past are no further than that. */
   const moved = new Float32Array(count)
   let started = false
@@ -247,7 +280,14 @@ export function createXpbdSim(
    * clip after another. Where the handle was at the start of the step, against where the solid was then,
    * says which face it came in by; it goes out by that one. Without a start (a reset), the nearest.
    */
-  const pushOutOfSolids = (solids: Float32Array, before: Float32Array | null, ground: number | undefined) => {
+  const pushOutOfSolids = (
+    solids: Float32Array,
+    before: Float32Array | null,
+    ground: number | undefined,
+    /** Handles with skin under them are asked once a step: the skin has the say from there. */
+    first: boolean,
+  ) => {
+    const spare = SOLID_SPARE * metre
     if (before) {
       for (let n = 0; n < count; n += 1) {
         const i = n * 3
@@ -271,8 +311,11 @@ export function createXpbdSim(
       const ball = (shape.radius + clear) * s
       const inv = 1 / (s * s)
       const ofArm = arms !== null && arms.solids[c] === 1
+      const ofSkin = surfaces !== null && surfaces.solids[c] === 1
       for (let n = 0; n < count; n += 1) {
         if (held[n] || (ofArm && arms.under[n])) continue
+        const spared = ofSkin && onSkin[n] === 1
+        if (spared && !first) continue
         const px = at[n * 3]
         const py = at[n * 3 + 1]
         const pz = at[n * 3 + 2]
@@ -303,7 +346,9 @@ export function createXpbdSim(
         const lz = (solids[m + 8] * ox + solids[m + 9] * oy + solids[m + 10] * oz) * inv
         const value = outsideOf(shape, lx, ly, lz, side)
         // A handle made inside the solid may stay as deep as it was made.
-        const least = Math.min(clear, madeOutside[c * count + n] - clear)
+        const least =
+          Math.min(clear, madeOutside[c * count + n] - clear) -
+          (spared ? spare / s : 0)
         let face = -1
         if (came) {
           // Where it was at the start of the step, against where the solid was then.
@@ -387,11 +432,166 @@ export function createXpbdSim(
         at[i + 1] -= dy * back
         at[i + 2] -= dz * back
         touched[underArms[u]] = 1
+        pressed[underArms[u]] = 1
       }
     }
   }
 
-  /** One small step, the body moving from `fromBase` to `toBase` over it. */
+  /*
+   * THE SKIN (`cloth-skin.ts`). Looked up once or twice a frame for each handle, as a plane that moves with
+   * the skin; in the small steps between only the plane is asked.
+   */
+  const hugs = (surfaces?.ties ?? []).map((ties) => {
+    const least = new Float32Array(count * TIES)
+    for (let n = 0; n < count; n += 1) {
+      const most = (SKIN_CLEAR * metre) / unit
+      const few = (SKIN_LEAST * metre) / unit
+      for (let o = n * TIES; o < n * TIES + TIES; o += 1)
+        least[o] = Math.max(few - ties.rise[o], Math.min(most, ties.off[o]))
+    }
+    return {
+      ties,
+      least,
+      planes: new Float32Array(count * TIES * PLANE),
+      /** How much the skin is under the handle, not beside it, 0–1; negative before the first look. */
+      over: new Float32Array(count * TIES).fill(-1),
+    }
+  })
+  /** 1 for a handle some skin is known under: the solids that skin stands for are only its backstop (`SOLID_SPARE`). */
+  const onSkin = new Uint8Array(count)
+  const under = surfaces?.ties[surfaces.ties.length - 1]
+  if (under)
+    for (let n = 0; n < count; n += 1)
+      if (under.made[n * TIES] >= 0) onSkin[n] = 1
+
+  /**
+   * Finds the skin under every handle, `t` of the way through the frame. `since`: how much of a frame ago it
+   * was last looked for; null: never. What is found is met half way from what was known: a handle at the
+   * edge between two folds was over one and the other by turns, and trembled.
+   */
+  const old = new Float32Array(PLANE)
+  const findSkin = (t: number, most: number, since: number | null) => {
+    for (const { ties, least, planes, over } of hugs) {
+      const wide = ties.skin.spacing * scale
+      const all = ties === under ? SKIN_ASIDE : OVER_ASIDE
+      const none = ties === under ? SKIN_BESIDE : OVER_BESIDE
+      for (let o = 0; o < count * TIES; o += 1) {
+        if (ties.now[o] < 0) continue
+        const p = o * PLANE
+        const i = Math.floor(o / TIES) * 3
+        const x = at[i]
+        const y = at[i + 1]
+        const z = at[i + 2]
+        const known = since !== null && over[o] >= 0
+        if (known)
+          for (let c = 0; c < 6; c += 1)
+            old[c] = planes[p + c] + planes[p + c + 6] * since
+        ties.now[o] = skinUnder(
+          ties.skin,
+          ties.now[o],
+          ties.limb[o],
+          least[o] * scale,
+          x,
+          y,
+          z,
+          t,
+          most,
+          planes,
+          p,
+          scale,
+        )
+        const dx = x - planes[p]
+        const dy = y - planes[p + 1]
+        const dz = z - planes[p + 2]
+        let nx = planes[p + 3]
+        let ny = planes[p + 4]
+        let nz = planes[p + 5]
+        let high = dx * nx + dy * ny + dz * nz
+        const aside =
+          Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - high * high)) /
+          wide
+        const share = Math.min(1, Math.max(0, (none - aside) / (none - all)))
+        over[o] = known ? (over[o] + share) / 2 : share
+        high -= planes[p + 12]
+        if (known) {
+          const size =
+            Math.sqrt(old[3] * old[3] + old[4] * old[4] + old[5] * old[5]) || 1
+          const ox = old[3] / size
+          const oy = old[4] / size
+          const oz = old[5] / size
+          const was = (x - old[0]) * ox + (y - old[1]) * oy + (z - old[2]) * oz
+          if (
+            nx * ox + ny * oy + nz * oz > 0.5 &&
+            Math.abs(was - high) < SKIN_PUSH * metre
+          ) {
+            nx += ox
+            ny += oy
+            nz += oz
+            const both = Math.sqrt(nx * nx + ny * ny + nz * nz)
+            nx /= both
+            ny /= both
+            nz /= both
+            high = (high + was) / 2
+          }
+        }
+        // The plane by that way out and that height, as it was at the start of the frame.
+        planes[p] = x - nx * high - planes[p + 6] * t
+        planes[p + 1] = y - ny * high - planes[p + 7] * t
+        planes[p + 2] = z - nz * high - planes[p + 8] * t
+        planes[p + 3] = nx - planes[p + 9] * t
+        planes[p + 4] = ny - planes[p + 10] * t
+        planes[p + 5] = nz - planes[p + 11] * t
+      }
+    }
+  }
+
+  /**
+   * Puts every handle that is under its skin back outside it, `t` of the way through the frame; `part` of
+   * the frame is this small step. The skin stops what comes at it and carries what it runs into, and no
+   * more: a push that gave the cloth speed of its own had it trembling over skin it should lie on.
+   */
+  const keepOffSkin = (t: number, part: number, most: number) => {
+    for (const { least, planes, over } of hugs) {
+      for (let n = 0; n < count; n += 1) {
+        if (held[n]) continue
+        const i = n * 3
+        for (let o = n * TIES; o < n * TIES + TIES; o += 1) {
+          if (over[o] <= 0) continue
+          const p = o * PLANE
+          const dx = at[i] - planes[p] - planes[p + 6] * t
+          const dy = at[i + 1] - planes[p + 1] - planes[p + 7] * t
+          const dz = at[i + 2] - planes[p + 2] - planes[p + 8] * t
+          const nx = planes[p + 3] + planes[p + 9] * t
+          const ny = planes[p + 4] + planes[p + 10] * t
+          const nz = planes[p + 5] + planes[p + 11] * t
+          const long = Math.sqrt(nx * nx + ny * ny + nz * nz)
+          if (long < 1e-6) continue
+          const out = (dx * nx + dy * ny + dz * nz) / long
+          const need = least[o] * scale - out
+          if (need <= 0) continue
+          const push = (over[o] * Math.min(need, most)) / long
+          // How fast it came at the skin over this step, over what the skin did itself.
+          const into =
+            -(
+              (at[i] - prev[i] - planes[p + 6] * part) * nx +
+              (at[i + 1] - prev[i + 1] - planes[p + 7] * part) * ny +
+              (at[i + 2] - prev[i + 2] - planes[p + 8] * part) * nz
+            ) /
+            (long * long)
+          const quiet = push - Math.min(push, Math.max(0, into))
+          at[i] += nx * push
+          at[i + 1] += ny * push
+          at[i + 2] += nz * push
+          prev[i] += nx * quiet
+          prev[i + 1] += ny * quiet
+          prev[i + 2] += nz * quiet
+          touched[n] = 1
+        }
+      }
+    }
+  }
+
+  /** One small step, the body moving from `fromBase` to `toBase` over it, to `t` of the frame. */
   const substep = (
     h: number,
     fromBase: Float32Array,
@@ -399,6 +599,8 @@ export function createXpbdSim(
     solidsFrom: Float32Array,
     solids: Float32Array,
     ground: number | undefined,
+    t: number,
+    part: number,
   ) => {
     const h2 = h * h
     const keepBody = Math.exp(-drag * h)
@@ -430,7 +632,8 @@ export function createXpbdSim(
     }
 
     // SOLIDS first too: the cloth's own limits then work from outside the body, not from inside it.
-    pushOutOfSolids(solids, solidsFrom, ground)
+    pushOutOfSolids(solids, solidsFrom, ground, true)
+    keepOffSkin(t, part, SKIN_PUSH * metre)
 
     // STRETCH and BEND (XPBD: a compliance each, one pass a step).
     const pair = (a: number, b: number, rest: number, alpha: number, buckle: boolean) => {
@@ -486,7 +689,8 @@ export function createXpbdSim(
     // THE ARMS, then the SOLIDS: cloth pressed by a hand stops at the skin, give or take a hull's hollows.
     touched.fill(0)
     if (probes > 0) keepUnderArms(ARM_PUSH * metre)
-    pushOutOfSolids(solids, solidsFrom, ground)
+    pushOutOfSolids(solids, solidsFrom, ground, false)
+    keepOffSkin(t, part, SKIN_PUSH * metre)
     if (probes > 0) keepUnderArms(ARM_GIVE * metre)
 
     // Speeds from where each went; a touch takes some of its sliding against the body.
@@ -607,17 +811,22 @@ export function createXpbdSim(
       turn[n * 4 + 2] = 0
       turn[n * 4 + 3] = 1
     }
+    pressed.fill(0)
     if (armsNow && probes > 0) {
       armsBefore.set(armsNow)
       armsStep.set(armsNow)
       keepUnderArms(Infinity)
     }
-    pushOutOfSolids(solids, null, ground)
-    if (armsNow && probes > 0) {
-      keepUnderArms(ARM_GIVE * metre)
-      // Where it is put is where it starts: no speed from being put there.
-      prev.set(at)
+    pushOutOfSolids(solids, null, ground, true)
+    // Over the skin it was made over, wherever that is in this pose.
+    for (const { ties } of hugs) ties.now.set(ties.made)
+    for (let pass = 0; hugs.length > 0 && pass < 3; pass += 1) {
+      findSkin(1, 24, null)
+      keepOffSkin(1, 0, Infinity)
     }
+    if (armsNow && probes > 0) keepUnderArms(ARM_GIVE * metre)
+    // Where it is put is where it starts: no speed from being put there.
+    if (hugs.length > 0 || (armsNow && probes > 0)) prev.set(at)
     started = true
   }
 
@@ -642,6 +851,9 @@ export function createXpbdSim(
     const span = Math.min(dt, LONGEST_FRAME)
     const steps = Math.min(STEPS_MOST, Math.max(1, Math.ceil(span / STEP - 1e-6)))
     const h = span / steps
+    pressed.fill(0)
+    for (const { ties } of hugs)
+      seekSkin(ties, at, (i) => base[i] - baseBefore[i], scale)
     for (let k = 1; k <= steps; k += 1) {
       const t = k / steps
       baseStepBefore.set(baseNow)
@@ -649,9 +861,27 @@ export function createXpbdSim(
       if (k === 1) baseStepBefore.set(baseBefore)
       // A frame's turn is a few degrees: the matrices blended part by part are near enough a turn and a scale.
       solidsStepBefore.set(k === 1 ? solidsBefore : solidsStep)
-      for (let i = 0; i < solidCount * 16; i += 1) solidsStep[i] = solidsBefore[i] + (solids[i] - solidsBefore[i]) * t
-      if (armsNow) for (let i = 0; i < probes * PROBE; i += 1) armsStep[i] = armsBefore[i] + (armsNow[i] - armsBefore[i]) * t
-      substep(h, baseStepBefore, baseNow, solidsStepBefore, solidsStep, ground)
+      for (let i = 0; i < solidCount * 16; i += 1)
+        solidsStep[i] = solidsBefore[i] + (solids[i] - solidsBefore[i]) * t
+      if (armsNow)
+        for (let i = 0; i < probes * PROBE; i += 1)
+          armsStep[i] = armsBefore[i] + (armsNow[i] - armsBefore[i]) * t
+      // The skin under each handle: at the start of the frame, and again half way through a long one.
+      if (
+        hugs.length > 0 &&
+        (k === 1 || (steps >= 6 && k === (steps >> 1) + 1))
+      )
+        findSkin((k - 1) / steps, 8, k === 1 ? 1 : (k - 1) / steps)
+      substep(
+        h,
+        baseStepBefore,
+        baseNow,
+        solidsStepBefore,
+        solidsStep,
+        ground,
+        t,
+        1 / steps,
+      )
     }
     baseBefore.set(base)
     solidsBefore.set(solids.subarray(0, solidCount * 16))
@@ -667,7 +897,7 @@ export function createXpbdSim(
     }
   }
 
-  return { at, turn, free, fit, step, reset }
+  return { at, turn, free, pressed, fit, step, reset }
 }
 
 /** The one scale of the turn-and-scale matrix at `m` in `solids`. */

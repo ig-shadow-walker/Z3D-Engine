@@ -38,8 +38,18 @@ export type SmoothDraw = {
    * Writes every point. `at`: each handle where it is now, less `shift`. `handleMatrices`: the copy's
    * bone matrices as the handles' skin would draw it (16 each, the rig's space to the drawn one) — for
    * the points tied to no triangle. `bindMatrix`: the copy's, to take the result back into its own space.
+   * `settle`: given every point in the scene before that, to move the ones it must (`cloth-cover.ts`).
    */
-  update(at: ArrayLike<number>, shift: { x: number; y: number; z: number }, handleMatrices: ArrayLike<number>, bindMatrix: Matrix4): void
+  update(
+    at: ArrayLike<number>,
+    shift: { x: number; y: number; z: number },
+    handleMatrices: ArrayLike<number>,
+    bindMatrix: Matrix4,
+    settle?: ((scene: Float32Array) => void) | null,
+  ): void
+  /** Every point and its normal in the scene (less `shift`), as last drawn. */
+  scene: Float32Array
+  sceneNormal: Float32Array | null
 }
 
 /** Triangles of the net: three handles each joined to the other two, well shaped. */
@@ -162,9 +172,17 @@ export function createSmoothDraw(rig: ClothRig, points: Float32Array, normals: F
   const turn = new Float64Array(triCount * 9)
   const position = new Float32Array(total * 3)
   const normal = normals ? new Float32Array(total * 3) : null
+  const scene = new Float32Array(total * 3)
+  const sceneNormal = normals ? new Float32Array(total * 3) : null
   const back = new Matrix4()
 
-  const update: SmoothDraw['update'] = (at, shift, handleMatrices, bindMatrix) => {
+  const update: SmoothDraw['update'] = (
+    at,
+    shift,
+    handleMatrices,
+    bindMatrix,
+    settle,
+  ) => {
     const px = (n: number) => at[n * 3] - shift.x
     const py = (n: number) => at[n * 3 + 1] - shift.y
     const pz = (n: number) => at[n * 3 + 2] - shift.z
@@ -206,8 +224,6 @@ export function createSmoothDraw(rig: ClothRig, points: Float32Array, normals: F
         }
       }
     }
-    // Back into the copy's own space: the points drawn are the bind matrix's, as the handles' skin was.
-    const e = back.copy(bindMatrix).invert().elements
     for (let i = 0; i < total; i += 1) {
       let x = 0
       let y = 0
@@ -259,22 +275,41 @@ export function createSmoothDraw(rig: ClothRig, points: Float32Array, normals: F
           }
         }
       }
-      position[i * 3] = e[0] * x + e[4] * y + e[8] * z + e[12]
-      position[i * 3 + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]
-      position[i * 3 + 2] = e[2] * x + e[6] * y + e[10] * z + e[14]
-      if (normal) {
+      scene[i * 3] = x
+      scene[i * 3 + 1] = y
+      scene[i * 3 + 2] = z
+      if (sceneNormal) {
+        sceneNormal[i * 3] = nx
+        sceneNormal[i * 3 + 1] = ny
+        sceneNormal[i * 3 + 2] = nz
+      }
+    }
+    settle?.(scene)
+    // Back into the copy's own space: the points drawn are the bind matrix's, as the handles' skin was.
+    const e = back.copy(bindMatrix).invert().elements
+    for (let i = 0; i < total * 3; i += 3) {
+      const x = scene[i]
+      const y = scene[i + 1]
+      const z = scene[i + 2]
+      position[i] = e[0] * x + e[4] * y + e[8] * z + e[12]
+      position[i + 1] = e[1] * x + e[5] * y + e[9] * z + e[13]
+      position[i + 2] = e[2] * x + e[6] * y + e[10] * z + e[14]
+      if (normal && sceneNormal) {
+        const nx = sceneNormal[i]
+        const ny = sceneNormal[i + 1]
+        const nz = sceneNormal[i + 2]
         const ox = e[0] * nx + e[4] * ny + e[8] * nz
         const oy = e[1] * nx + e[5] * ny + e[9] * nz
         const oz = e[2] * nx + e[6] * ny + e[10] * nz
         const size = Math.hypot(ox, oy, oz) || 1
-        normal[i * 3] = ox / size
-        normal[i * 3 + 1] = oy / size
-        normal[i * 3 + 2] = oz / size
+        normal[i] = ox / size
+        normal[i + 1] = oy / size
+        normal[i + 2] = oz / size
       }
     }
   }
 
-  return { position, normal, tied, update }
+  return { position, normal, tied, update, scene, sceneNormal }
 }
 
 /**

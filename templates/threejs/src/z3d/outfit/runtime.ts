@@ -24,6 +24,15 @@ import { createClothRuntime } from './cloth-runtime'
  * (`cloth-runtime.ts`). The older Jolt engine (`{ engine: 'jolt' }`) is left out.
  */
 
+/**
+ * z3d: how the cloth meets the character's real skin (`cloth-skin.ts`), not only the solids on its bones:
+ * `full`, every frame; `light`, with fewer points and the drawn mesh looked at every second frame, for phones;
+ * `off`, the bones' solids alone. `automatic`: light where the game is played with a finger, full elsewhere.
+ */
+export type SkinContact = 'automatic' | 'full' | 'light' | 'off'
+
+export const SKIN_CONTACTS: ReadonlyArray<SkinContact> = ['automatic', 'full', 'light', 'off']
+
 export type OutfitRuntime = {
   /** Advances the cloth by `delta` seconds. `travel`: how far, in scene units, the body has moved unseen. */
   step: (delta: number, options?: { travel?: Vector3 }) => void
@@ -62,6 +71,6 @@ export type OutfitPartStatus = {
 }
 
 /** Builds the cloth for `config` over the loaded `root` (a GLB's scene, or the Studio's preview). */
-export async function createOutfitRuntime(root: Object3D, config: OutfitConfig): Promise<OutfitRuntime> {
-  return createClothRuntime(root, config)
+export async function createOutfitRuntime(root: Object3D, config: OutfitConfig, contact: SkinContact = 'automatic'): Promise<OutfitRuntime> {
+  return createClothRuntime(root, config, contact)
 }

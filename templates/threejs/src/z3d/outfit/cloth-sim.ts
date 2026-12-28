@@ -46,6 +46,8 @@ export type ClothSim = {
   readonly turn: Float32Array
   /** How many handles are simulated. */
   readonly free: number
+  /** 1 for each handle an arm or a hand pressed in the last step (the arms' own, `cloth-arms.ts`). */
+  readonly pressed?: Uint8Array
   /**
    * Tells the solver where each handle was FITTED against solid `solid`: `places` are the handles in
    * that solid's own space, as the garment was made (three numbers each); `scale`: the rig's units in

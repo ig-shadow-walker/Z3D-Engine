@@ -83,9 +83,9 @@ pub fn topic(name: &str) -> Option<&'static Topic> {
     TOPICS.iter().find(|t| t.name == name)
 }
 
-/// The engine root to read from: the engine games build with.
+/// The engine root to read from: the engine of the game here, or z3d's own.
 pub fn engine_root() -> Result<PathBuf> {
-    Ok(Engine::locate()?.root)
+    Ok(Engine::here()?.root)
 }
 
 /// Reads one topic's documentation.

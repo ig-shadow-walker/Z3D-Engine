@@ -12,7 +12,8 @@
 // extras) has its garments' cloth moved by Zetta's own solver from the tick after it's added to
 // the scene, with no call from the game (see outfit/index.ts; that code is only downloaded by
 // games with such a model). `{ outfits: false }` in the options turns this off for the game, and
-// `model.userData.Outfit = { enabled: false }` before adding it for one model.
+// `model.userData.Outfit = { enabled: false }` before adding it for one model. `skinContact` in the
+// options says how closely their cloth meets the skin (see outfit/index.ts).
 //
 // While the game is developed, z3d's bridge (bridge.ts, left out of `z3d build --target web`)
 // lets z3d's commands drive it: pictures, queries, pausing and stepping, presses, playtests.
@@ -23,6 +24,7 @@ import { Input, type Bindings } from "./input";
 import { Random } from "./random";
 import { Shake, ShakeOn } from "./feel";
 import { component } from "./world";
+import type { SkinContact } from "./outfit/runtime";
 
 export type System = (time: Time) => void;
 
@@ -35,6 +37,8 @@ export interface GameOptions {
   background?: THREE.ColorRepresentation;
   // Models carrying a Zetta 3D outfit wear it on their own (default true; see above).
   outfits?: boolean;
+  // How closely their cloth meets the skin: "automatic" (the default), "full", "light" or "off".
+  skinContact?: SkinContact;
 }
 
 // Models with an outfit config in them (`userData.zettaOutfit`, from the GLB's scene extras)
@@ -137,6 +141,8 @@ export class Game {
   private readonly systems: System[] = [];
   private readonly lateSystems: System[] = [];
   private readonly wearsOutfits: boolean;
+  // How closely outfits' cloth meets the skin, where a model doesn't say (outfit/index.ts).
+  readonly skinContact: SkinContact;
   private readonly drawers: ((camera: THREE.PerspectiveCamera) => void)[] = [];
   private readonly shakeOn = new ShakeOn();
   private lastFrame = 0;
@@ -149,6 +155,7 @@ export class Game {
     this.clock.controlled = params.has("z3d-paused");
     this.input = new Input(options.input);
     this.wearsOutfits = options.outfits ?? true;
+    this.skinContact = options.skinContact ?? "automatic";
     if (this.wearsOutfits) watchForOutfits();
     // `[web] renderer = "webgl2"` in z3d.toml draws with the WebGL2 fallback while developing,
     // to check the game on browsers without WebGPU.
@@ -214,7 +221,7 @@ export class Game {
       if (scene && scene !== this.scene) continue; // another game's
       // Not in a scene yet: found again when what holds it is added.
       dressed.delete(node);
-      if (!scene || wearing.has(node) || node.userData.Outfit || outfitRefused(node)) continue;
+      if (!scene || wearing.has(node) || node.userData.Outfit?.file !== undefined || outfitRefused(node)) continue;
       wearing.add(node);
       void import("./outfit")
         .then((outfits) => outfits.wearOutfit(this, node))

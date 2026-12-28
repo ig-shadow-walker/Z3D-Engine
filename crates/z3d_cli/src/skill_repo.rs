@@ -288,10 +288,13 @@ pub fn engine_skills(kind: Kind) -> Result<Vec<skills::Skill>> {
 }
 
 /// The skills and sets in a platform folder. Folders that aren't a valid skill or set are left
-/// out, as the Zetta server does.
+/// out, as the Zetta server does. So are the skills in `threejs/` whose names don't start with
+/// `z3d-`: they are for three.js games without z3d (their own starter, renderer and build), and
+/// would work against a game z3d made.
 pub fn read_catalog(dir: &Path, from: String) -> Catalog {
     let mut skills = Vec::new();
     let mut sets = Vec::new();
+    let ours = |id: &str| !dir.ends_with(platform(Kind::Threejs)) || id.starts_with("z3d-");
     let skill_at = |dir: &Path, set: Option<&str>| -> Option<RepoSkill> {
         let id = dir.file_name()?.to_str()?.to_string();
         if !valid_id(&id) || !dir.join("SKILL.md").is_file() {
@@ -303,7 +306,7 @@ pub fn read_catalog(dir: &Path, from: String) -> Catalog {
     entries.sort();
     for entry in entries {
         let Some(name) = entry.file_name().and_then(|n| n.to_str()).map(String::from) else { continue };
-        if !valid_id(&name) {
+        if !valid_id(&name) || !ours(&name) {
             continue;
         }
         if entry.join("set.json").is_file() {
@@ -738,6 +741,26 @@ mod tests {
         assert_eq!(added_at(&game, "z3d-x-one").unwrap().version, "1.1.0");
         // An unknown id, and one of z3d's own names, are refused.
         assert!(add_to(&game, Kind::Z3d, &catalog, &["nope".into()], false).unwrap_err().contains("z3d skills search"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn three_js_skills_that_are_not_for_z3d_are_left_out() {
+        let base = std::env::temp_dir().join(format!("z3d-skill-repo-threejs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        sample_repo(&base);
+        let from = base.join("z3d");
+        let dir = base.join("threejs");
+        for (source, target) in [("craft", "z3d-threejs-craft"), ("craft", "someones-vfx"), ("z3d-x-two", "threejs-vfx")] {
+            for file in walk(&from.join(source)) {
+                let to = dir.join(target).join(&file);
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::copy(from.join(source).join(&file), to).unwrap();
+            }
+        }
+        let catalog = read_catalog(&dir, "test".into());
+        assert_eq!(catalog.sets.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["z3d-threejs-craft"]);
+        assert_eq!(catalog.skills.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["z3d-x-one"]);
         let _ = fs::remove_dir_all(&base);
     }
 

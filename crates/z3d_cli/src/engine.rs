@@ -85,9 +85,49 @@ impl Engine {
             && checkout_of_this_binary().is_none()
             && crate::bundle::installed(crate::bundle::ENGINE_VERSION).is_none();
         if downloadable {
-            crate::release::install_engine()?;
+            crate::release::install_engine(crate::bundle::ENGINE_VERSION)?;
         }
         Self::find()
+    }
+
+    /// The engine the game in `dir` is built with. A game stays on the engine it was made with
+    /// (its Cargo.toml says which) until someone moves it (`z3d engine upgrade`): z3d's own
+    /// when that's compatible, otherwise the game's, from `~/.z3d/engines` or its release.
+    pub fn for_game(dir: &Path) -> Result<Self> {
+        match game_engine(dir)? {
+            GameEngine::Own(_) => Self::locate(),
+            GameEngine::Older(version) => {
+                if crate::bundle::installed(&version.to_string()).is_none() {
+                    crate::release::install_engine(&version.to_string()).map_err(|e| {
+                        format!(
+                            "This game is made with engine {version}, which isn't on this computer. {e}\n\
+                             `z3d engine upgrade` moves the game to this z3d's engine ({}) instead.",
+                            own_version().map(|v| v.to_string()).unwrap_or_default()
+                        )
+                    })?;
+                }
+                Self::find_for_game(dir)
+            }
+        }
+    }
+
+    /// Like `for_game`, but never downloads anything.
+    pub fn find_for_game(dir: &Path) -> Result<Self> {
+        match game_engine(dir)? {
+            GameEngine::Own(_) => Self::find(),
+            GameEngine::Older(version) => match crate::bundle::installed(&version.to_string()) {
+                Some(root) => Self::at(&root),
+                None => Err(format!("This game is made with engine {version}, which isn't on this computer yet. z3d downloads it when the game builds.")),
+            },
+        }
+    }
+
+    /// The engine of the game in or above the current folder, or z3d's own outside a Z3D game.
+    pub fn here() -> Result<Self> {
+        match env::current_dir().ok().and_then(|cwd| Project::find(&cwd).ok()) {
+            Some(project) if !crate::threejs::is_game(&project.dir) => Self::for_game(&project.dir),
+            _ => Self::locate(),
+        }
     }
 
     /// Like `locate`, but never downloads anything: for reports that only look.
@@ -115,7 +155,12 @@ impl Engine {
                     )
                 })?,
         };
-        let root = canonical(&root)?;
+        Self::at(&root)
+    }
+
+    /// The engine in the folder `root`, with its Bevy fork.
+    fn at(root: &Path) -> Result<Self> {
+        let root = canonical(root)?;
         let engine_crate = root.join("crates/z3d_engine");
         let version = engine_version(&root)?;
 
@@ -248,6 +293,94 @@ impl Engine {
         all.extend(patches);
         Ok(all)
     }
+}
+
+/// Which engine a game is built with.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GameEngine {
+    /// z3d's own (the game asks for it, or for one it's compatible with).
+    Own(semver::Version),
+    /// An older one, which the game stays on.
+    Older(semver::Version),
+}
+
+/// The version of the engine z3d itself uses: `Z3D_ENGINE_DIR`'s or its checkout's, otherwise
+/// the one released with it.
+pub fn own_version() -> Result<semver::Version> {
+    let root = env::var_os(ENGINE_DIR_VAR).map(PathBuf::from).or_else(checkout_of_this_binary);
+    let text = match root {
+        Some(root) => engine_version(&root)?,
+        None => crate::bundle::ENGINE_VERSION.to_string(),
+    };
+    semver::Version::parse(&text).map_err(|e| format!("The engine's version {text} isn't a version: {e}"))
+}
+
+/// Which engine the game in `dir` is built with, by the `z3d_engine` its Cargo.toml asks for
+/// (and the exact one Cargo.lock says it had).
+pub fn game_engine(dir: &Path) -> Result<GameEngine> {
+    let engine = game_engine_for_upgrade(dir)?;
+    if let (GameEngine::Older(game), Some(root)) = (&engine, env::var_os(ENGINE_DIR_VAR)) {
+        return Err(format!(
+            "This game is made with engine {game}, but {ENGINE_DIR_VAR} points at engine {} ({}). Unset it to build with the \
+             game's own, or move the game with `z3d engine upgrade`.",
+            own_version()?,
+            PathBuf::from(root).display()
+        ));
+    }
+    Ok(engine)
+}
+
+/// [`game_engine`], also when `Z3D_ENGINE_DIR` points at another one: for moving the game to it.
+pub fn game_engine_for_upgrade(dir: &Path) -> Result<GameEngine> {
+    let own = own_version()?;
+    let Some(wanted) = engine_requirement(dir)? else { return Ok(GameEngine::Own(own)) };
+    if wanted.matches(&own) {
+        return Ok(GameEngine::Own(own));
+    }
+    let game = locked_engine(dir).filter(|v| wanted.matches(v)).unwrap_or_else(|| lower_bound(&wanted));
+    if game > own {
+        return Err(format!("This game is made with engine {game}, newer than this z3d's ({own}): `z3d upgrade` first."));
+    }
+    // The newest one here that the game can take, and no older than it had.
+    let here = crate::bundle::installed_versions().iter().filter_map(|v| semver::Version::parse(v).ok()).filter(|v| wanted.matches(v) && *v >= game).max();
+    Ok(GameEngine::Older(here.unwrap_or(game)))
+}
+
+/// The version of `z3d_engine` a game's Cargo.toml asks for. None when it doesn't say one z3d
+/// can judge (such as a path).
+fn engine_requirement(dir: &Path) -> Result<Option<semver::VersionReq>> {
+    let manifest = read_manifest(&dir.join("Cargo.toml"))?;
+    let engine = manifest.get("dependencies").and_then(|d| d.get("z3d_engine"));
+    let text = engine.and_then(|e| e.as_str().or_else(|| e.get("version").and_then(|v| v.as_str())));
+    Ok(text.and_then(|t| semver::VersionReq::parse(t).ok()))
+}
+
+/// The engine version in a game's Cargo.lock: the one it was last built with.
+fn locked_engine(dir: &Path) -> Option<semver::Version> {
+    let lock = read_manifest(&dir.join("Cargo.lock")).ok()?;
+    let package = lock.get("package")?.as_array()?.iter().find(|p| p.get("name").and_then(|n| n.as_str()) == Some("z3d_engine"))?;
+    semver::Version::parse(package.get("version")?.as_str()?).ok()
+}
+
+/// The oldest version a requirement takes: 0.1.0 for "0.1", ">=0.1, <0.3" or "=0.1.0".
+pub fn lower_bound(requirement: &semver::VersionReq) -> semver::Version {
+    requirement
+        .comparators
+        .iter()
+        .filter_map(|c| {
+            let at = semver::Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
+            match c.op {
+                semver::Op::Less | semver::Op::LessEq => None,
+                semver::Op::Greater => Some(match (c.minor, c.patch) {
+                    (None, _) => semver::Version::new(c.major + 1, 0, 0),
+                    (Some(minor), None) => semver::Version::new(c.major, minor + 1, 0),
+                    (Some(minor), Some(patch)) => semver::Version::new(c.major, minor, patch + 1),
+                }),
+                _ => Some(at),
+            }
+        })
+        .max()
+        .unwrap_or(semver::Version::new(0, 0, 0))
 }
 
 /// A Z3D game: a Cargo package that depends on `z3d_engine`.
@@ -476,4 +609,40 @@ fn toml_string(path: &Path) -> Result<String> {
         .to_str()
         .ok_or_else(|| format!("{} isn't valid UTF-8, which Cargo needs.", path.display()))?;
     Ok(toml::Value::String(text.to_string()).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_stay_on_their_engine() {
+        let dir = env::temp_dir().join(format!("z3d-game-engine-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let own = own_version().unwrap();
+        let game = |requirement: &str, lock: Option<&str>| {
+            fs::write(dir.join("Cargo.toml"), format!("[package]\nname = \"g\"\n[dependencies]\nz3d_engine = {requirement}\n")).unwrap();
+            let _ = fs::remove_file(dir.join("Cargo.lock"));
+            if let Some(version) = lock {
+                fs::write(dir.join("Cargo.lock"), format!("version = 4\n[[package]]\nname = \"z3d_engine\"\nversion = \"{version}\"\n")).unwrap();
+            }
+            game_engine_for_upgrade(&dir)
+        };
+        let version = |v: &str| semver::Version::parse(v).unwrap();
+        assert_eq!(game(&format!("\"{own}\""), None), Ok(GameEngine::Own(own.clone())));
+        assert_eq!(game("{ path = \"../engine\" }", None), Ok(GameEngine::Own(own.clone())), "not a version: z3d's own");
+        // Made with an older one: that one, and exactly the one it was last built with.
+        assert_eq!(game("{ version = \"0.0.3\", features = [\"3d\"] }", None), Ok(GameEngine::Older(version("0.0.3"))));
+        assert_eq!(game("\">=0.0.3, <0.0.9\"", Some("0.0.7")), Ok(GameEngine::Older(version("0.0.7"))));
+        assert_eq!(game("\"0.0.3\"", Some(&own.to_string())), Ok(GameEngine::Older(version("0.0.3"))), "a lock from after an upgrade that was undone");
+        assert!(game("\"99.0.0\"", None).unwrap_err().contains("z3d upgrade"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn requirements_start_somewhere() {
+        for (requirement, from) in [("0.1", "0.1.0"), (">=0.1, <0.3", "0.1.0"), ("=0.1.4", "0.1.4"), ("~0.3.2", "0.3.2"), (">0.1", "0.2.0"), (">0.1.2", "0.1.3"), ("<0.3", "0.0.0"), ("*", "0.0.0")] {
+            assert_eq!(lower_bound(&semver::VersionReq::parse(requirement).unwrap()).to_string(), from, "{requirement}");
+        }
+    }
 }

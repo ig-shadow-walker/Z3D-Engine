@@ -11,6 +11,7 @@ mod download;
 mod engine;
 mod model;
 mod export;
+mod game_upgrade;
 mod fbx;
 mod host;
 mod input;
@@ -1686,6 +1687,22 @@ enum EngineAction {
         #[arg(long)]
         json: bool,
     },
+    /// Move this game to z3d's current engine, and build it to see that it works.
+    ///
+    /// A game stays on the engine it was made with until you do this. Packs that have a newer
+    /// version for the new engine move with it. When the game doesn't build, z3d says why and
+    /// puts everything back.
+    Upgrade {
+        /// Go back to the engine and packs the game had before the last upgrade.
+        #[arg(long, conflicts_with = "keep")]
+        undo: bool,
+        /// Stay on the new engine even when the game doesn't build, to fix its code.
+        #[arg(long)]
+        keep: bool,
+        /// Print z3d's events as JSON lines on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Pack the engine and its Bevy fork from their Git checkouts into a bundle, for a
     /// release. Writes z3d-engine-<version>.tar.gz and its .sha256 file.
     Pack {
@@ -1714,7 +1731,7 @@ enum PackAction {
     ///
     /// Each is a name from `z3d packs` (`name@0.2` asks for versions 0.2.x), a pack's archive
     /// at a URL (checked against <URL>.sha256, or --sha256), an archive file, or a pack's
-    /// folder. z3d takes the newest version that works with this z3d, and says when a newer
+    /// folder. z3d takes the newest version the game's engine can take, and says when a newer
     /// one needs `z3d upgrade`.
     Add {
         #[arg(required = true, value_name = "NAME, URL OR FILE")]
@@ -1740,7 +1757,7 @@ enum PackAction {
         #[arg(long)]
         json: bool,
     },
-    /// Move this game's packs (or one) to the newest versions this z3d can use. Files changed
+    /// Move this game's packs (or one) to the newest versions its engine can take. Files changed
     /// here are kept unless --force.
     Update {
         name: Option<String>,
@@ -2341,6 +2358,10 @@ fn main() -> ExitCode {
                 json = as_json;
                 bundle::install(&source, sha256, as_json)
             }
+            EngineAction::Upgrade { undo, keep, json: as_json } => {
+                json = as_json;
+                if undo { game_upgrade::undo(as_json) } else { game_upgrade::upgrade(keep, as_json) }
+            }
             EngineAction::Pack { output, json: as_json } => {
                 json = as_json;
                 bundle::pack(output, as_json)
@@ -2496,7 +2517,7 @@ fn finish(result: engine::Result<u8>, json: bool) -> ExitCode {
 fn link() -> engine::Result<()> {
     let cwd = env::current_dir().map_err(|e| format!("Couldn't read the current folder: {e}"))?;
     let project = Project::find(&cwd)?;
-    let engine = Engine::locate()?;
+    let engine = Engine::for_game(&project.dir)?;
     let linked = project.link(&engine)?;
     println!(
         "{} {} to z3d_engine {} and Bevy {} ({} crates patched).",

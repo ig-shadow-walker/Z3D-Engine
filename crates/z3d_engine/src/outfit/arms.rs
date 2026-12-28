@@ -336,6 +336,11 @@ impl ClothArms {
         beside >= 6 && f64::from(over) > OVER * f64::from(beside)
     }
 
+    /// Whether a bone is one of the arms' upper ones, where each begins.
+    pub fn is_upper_arm(&self, bone: usize) -> bool {
+        self.arms.iter().any(|arm| arm.upper == bone)
+    }
+
     /// Whether a bone is part of an arm below the elbow: the solids that probes stand in for.
     pub fn is_lower_arm(&self, nodes: &Nodes, bone: usize) -> bool {
         let named = nodes.named[bone];

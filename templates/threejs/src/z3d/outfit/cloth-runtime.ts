@@ -5,9 +5,17 @@ import { buildClothRig, CARRIED, NEAR, type ClothRig } from './cloth-rig'
 import { solidDirections, solidFromPoints, solidWith, type ClothSim, type Solid } from './cloth-sim'
 import { clothDraw } from './cloth-draw-choice'
 import { createXpbdSim } from './cloth-xpbd'
+import {
+  COVER_LIGHT,
+  COVER_MOST,
+  createClothCover,
+  type ClothCover,
+} from './cloth-cover'
+import { tieTo, type ClothSkin, type ClothTies } from './cloth-skin'
+import { wornOn, type WornUnder } from './cloth-worn-on'
 import { boundNormals, createSmoothDraw, type SmoothDraw } from './cloth-draw'
 import { freedomOf, handleFreedom, heldPoint, setRuleHeld } from './cloth-freedom'
-import type { OutfitPartStatus, OutfitRuntime } from './runtime'
+import type { OutfitPartStatus, OutfitRuntime, SkinContact } from './runtime'
 import { markClothCopy, noteFreeCloth, unmarkClothCopy } from './flags'
 
 /**
@@ -32,6 +40,11 @@ import { markClothCopy, noteFreeCloth, unmarkClothCopy } from './flags'
 /** How far apart a garment's handles are (metres), and how many one has at most. */
 const SPACING = 0.036
 const HANDLES_MOST = 640
+/** A handle is tied to skin this near it as it was made (metres), and to what lies over it this near. */
+const SKIN_WITHIN = 0.3
+const OVER_WITHIN = 0.06
+/** Cloth this much an arm's is its sleeve: it is kept out of the arm; the rest is not (`cloth-arms.ts`). */
+const SLEEVE = 0.2
 /** Flat sides each solid's shape is cut with. */
 const SIDES = 64
 
@@ -80,6 +93,9 @@ type Part = {
   scale: number
   /** The garment drawn on the triangles of its handles (`cloth-draw.ts`), or null: skinned to them. */
   smooth: SmoothDraw | null
+  /** The body under it and what lies over it, as surfaces (`cloth-skin.ts`), and the last pass over what is drawn. */
+  skins: Array<ClothSkin>
+  cover: ClothCover | null
 }
 
 /** One skeleton's arms, and where their probes are this frame. */
@@ -199,10 +215,30 @@ function solidFromCapsule(start: ArrayLike<number>, end: ArrayLike<number>, radi
   }
 }
 
+/** On a phone or a tablet the skin under the cloth is known by points this much further apart. */
+const LIGHT_SKIN = 1.4
+/** Whether this is a phone or a tablet: worked by a finger. */
+const byFinger = () =>
+  typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches
+
 /** Builds the cloth for `config` over the loaded `root` (a GLB's scene, or the Studio's preview). */
-export function createClothRuntime(root: Object3D, config: OutfitConfig): OutfitRuntime {
-  const clothGarments = config.garments.filter((garment) => garment.attach === 'cloth' && garment.cloth)
-  const none: OutfitRuntime = { step: () => {}, reset: () => {}, sync: () => {}, cloths: 0, dispose: () => {} }
+export function createClothRuntime(
+  root: Object3D,
+  config: OutfitConfig,
+  // z3d: how the cloth meets the skin (`runtime.ts › SkinContact`).
+  contact: SkinContact = 'automatic',
+): OutfitRuntime {
+  const light = contact === 'light' || (contact !== 'full' && byFinger())
+  const clothGarments = config.garments.filter(
+    (garment) => garment.attach === 'cloth' && garment.cloth,
+  )
+  const none: OutfitRuntime = {
+    step: () => {},
+    reset: () => {},
+    sync: () => {},
+    cloths: 0,
+    dispose: () => {},
+  }
   if (clothGarments.length === 0) return none
 
   root.updateMatrixWorld(true)
@@ -409,10 +445,38 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
 
   /* THE CLOTHS. */
   const parts: Array<Part> = []
+  /** Those that move the skin the cloths meet. */
+  const bodySkeletons = new Set<Skeleton>()
+  const wornMeshes = new Set<Object3D>(
+    [...worn.values()].flatMap((list) => list.map(({ skinned }) => skinned)),
+  )
+  for (const garment of config.garments) {
+    root.getObjectByName(garment.mesh)?.traverse((child) => {
+      if (isSkinned(child)) wornMeshes.add(child)
+    })
+  }
+  /** What of a garment under another is there to be met: where it was last drawn, for one that is cloth. */
+  const metUnder = (name: string): Array<WornUnder> =>
+    (worn.get(name) ?? []).flatMap((entry): Array<WornUnder> => {
+      if (!entry.rig) return [{ ...entry, drawn: null }]
+      const smooth = parts.find(
+        (part) => part.skinned === entry.skinned,
+      )?.smooth
+      return smooth
+        ? [
+            {
+              ...entry,
+              drawn: () => ({ at: smooth.scene, normal: smooth.sceneNormal }),
+            },
+          ]
+        : []
+    })
   const places = new Float32Array(HANDLES_MOST * 3)
   for (const garment of clothGarments) {
     const solids = garment.over?.length ? shapesOver(garment.over) : shapes
-    for (const { skinned, unit, rig, points } of worn.get(garment.mesh) ?? []) {
+    for (const { skinned, unit, rig, points, bones, shares } of worn.get(
+      garment.mesh,
+    ) ?? []) {
       if (!rig) continue
       const source = skinned.geometry
       const skeleton = skinned.skeleton
@@ -426,6 +490,54 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
             return at < 0 ? null : new Vector3().setFromMatrixPosition(m.copy(skeleton.boneInverses[at]).invert())
           })
         : null
+
+      /*
+       * THE SKIN IT LIES ON, AND WHAT LIES ON IT (2026-12-27, `cloth-skin.ts`): the body itself, for the
+       * handles and for each point drawn. A robe is not tied to the arms: they are outside it, and have
+       * their own say (`cloth-arms.ts`); a sleeve is, to its own.
+       */
+      const limbOf = carriersOf(
+        skeleton,
+        Uint8Array.from(skeleton.bones, (bone) => (ofTrunk(bone) ? 1 : 0)),
+      )
+      const armLimbs = new Set<number>()
+      if (bodyArms)
+        skeleton.bones.forEach(
+          (bone, b) =>
+            bodyArms.arms.arms.some((arm) => arm.upper === bone) &&
+            armLimbs.add(limbOf[b]),
+        )
+      const sleeve = new Uint8Array(rig.count)
+      for (let k = 0, n = 0; n < rig.count; n += 1) {
+        let share = 0
+        for (; k < n * CARRIED + CARRIED; k += 1)
+          if (rig.shares[k] > 0 && armLimbs.has(limbOf[rig.bones[k]]))
+            share += rig.shares[k]
+        if (share > SLEEVE) sleeve[n] = 1
+      }
+      const barred = (n: number, limb: number) =>
+        under !== null && armLimbs.has(limb) && sleeve[n] === 0
+      const on = contact === 'off' ? { under: null, over: null, skeletons: [] } : wornOn(
+        root,
+        config,
+        { skinned, points, bones, shares, unit },
+        wornMeshes,
+        (garment.over ?? []).flatMap(metUnder),
+        limbOf,
+        (limb) => armLimbs.has(limb),
+        metre / unit,
+        light ? LIGHT_SKIN : 1,
+      )
+      for (const moved of on.skeletons) bodySkeletons.add(moved)
+      const ties: Array<ClothTies> = []
+      if (on.over)
+        ties.push(
+          tieTo(on.over, rig.rest, (OVER_WITHIN * metre) / unit, barred),
+        )
+      if (on.under)
+        ties.push(
+          tieTo(on.under, rig.rest, (SKIN_WITHIN * metre) / unit, barred),
+        )
 
       // The game engines' method (2026-12-17, `cloth-xpbd.ts`), with each handle's painted freedom.
       const sim = createXpbdSim(
@@ -443,7 +555,21 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
         solids,
         unit,
         handleFreedom(rig, freedomOf(source)),
-        bodyArms && under ? { under, solids: Uint8Array.from(solidBones, (bone) => (isLowerArm(bodyArms.arms, bone) ? 1 : 0)), count: bodyArms.arms.count } : null,
+        bodyArms && under
+          ? {
+              under,
+              solids: Uint8Array.from(solidBones, (bone) =>
+                isLowerArm(bodyArms.arms, bone) ? 1 : 0,
+              ),
+              count: bodyArms.arms.count,
+            }
+          : null,
+        on.under
+          ? {
+              ties,
+              solids: Uint8Array.from(solidBones, () => 1),
+            }
+          : null,
       )
       // Where each handle was fitted against each solid: both as the body was bound.
       solidBones.forEach((bone, c) => {
@@ -555,12 +681,27 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
         carriedTurn: new Float32Array(rig.count * 4),
         scale: unit,
         smooth,
+        skins: ties.map(({ skin }) => skin),
+        cover: null,
       })
+      const part = parts[parts.length - 1]
+      if (smooth)
+        part.cover = createClothCover(
+          rig,
+          points,
+          skinned.geometry.index?.array ?? null,
+          ties,
+          metre / unit,
+          () => part.scale,
+          sim.pressed ?? null,
+          light ? COVER_LIGHT : COVER_MOST,
+        )
     }
   }
   if (parts.length === 0) return none
 
-  const skeletons = [...new Set(parts.map((part) => part.skinned.skeleton))]
+  // The garments' own, and the body's: each mesh of a GLB has its own, and the cloth meets the skin where it is NOW.
+  const skeletons = [...new Set([...parts.map((part) => part.skinned.skeleton), ...bodySkeletons])]
   const travel = new Vector3()
   /** How high the ground is in the scene now, where the config has one: the root's own height and the config's above it. */
   const rootUp = new Vector3().setFromMatrixScale(root.matrixWorld).y || 1
@@ -633,107 +774,132 @@ export function createClothRuntime(root: Object3D, config: OutfitConfig): Outfit
     }
   }
 
-  /** Puts every handle where the solver has it: its bone's matrix, and the one the mesh is drawn with. */
-  const draw = () => {
-    for (const part of parts) {
-      const { rig, sim, carriedTurn, handles } = part
-      // The skeleton swaps this array for a larger one when it makes its texture: asked for each time.
-      const out = handles.boneMatrices!
-      const s = part.scale
-      for (let n = 0; n < rig.count; n += 1) {
-        // Its whole turn: as the bones carry it, then as the cloth has turned from there.
-        const ax = sim.turn[n * 4]
-        const ay = sim.turn[n * 4 + 1]
-        const az = sim.turn[n * 4 + 2]
-        const aw = sim.turn[n * 4 + 3]
-        const bx = carriedTurn[n * 4]
-        const by = carriedTurn[n * 4 + 1]
-        const bz = carriedTurn[n * 4 + 2]
-        const bw = carriedTurn[n * 4 + 3]
-        const x = ax * bw + aw * bx + ay * bz - az * by
-        const y = ay * bw + aw * by + az * bx - ax * bz
-        const z = az * bw + aw * bz + ax * by - ay * bx
-        const w = aw * bw - ax * bx - ay * by - az * bz
-        const e0 = (1 - 2 * (y * y + z * z)) * s
-        const e1 = 2 * (x * y + w * z) * s
-        const e2 = 2 * (x * z - w * y) * s
-        const e4 = 2 * (x * y - w * z) * s
-        const e5 = (1 - 2 * (x * x + z * z)) * s
-        const e6 = 2 * (y * z + w * x) * s
-        const e8 = 2 * (x * z + w * y) * s
-        const e9 = 2 * (y * z - w * x) * s
-        const e10 = (1 - 2 * (x * x + y * y)) * s
-        const px = sim.at[n * 3] - travel.x
-        const py = sim.at[n * 3 + 1] - travel.y
-        const pz = sim.at[n * 3 + 2] - travel.z
-        const bone = handles.bones[n].matrixWorld.elements
-        bone[0] = e0
-        bone[1] = e1
-        bone[2] = e2
-        bone[4] = e4
-        bone[5] = e5
-        bone[6] = e6
-        bone[8] = e8
-        bone[9] = e9
-        bone[10] = e10
-        bone[12] = px
-        bone[13] = py
-        bone[14] = pz
-        // Bone × its rest undone: the same turn, from where the handle rests.
-        const rx = rig.rest[n * 3]
-        const ry = rig.rest[n * 3 + 1]
-        const rz = rig.rest[n * 3 + 2]
-        const o = n * 16
-        out[o] = e0
-        out[o + 1] = e1
-        out[o + 2] = e2
-        out[o + 3] = 0
-        out[o + 4] = e4
-        out[o + 5] = e5
-        out[o + 6] = e6
-        out[o + 7] = 0
-        out[o + 8] = e8
-        out[o + 9] = e9
-        out[o + 10] = e10
-        out[o + 11] = 0
-        out[o + 12] = px - (e0 * rx + e4 * ry + e8 * rz)
-        out[o + 13] = py - (e1 * rx + e5 * ry + e9 * rz)
-        out[o + 14] = pz - (e2 * rx + e6 * ry + e10 * rz)
-        out[o + 15] = 1
-      }
-      // A garment moved with the gizmo is moved by its bind matrix: the copy goes with it.
-      part.preview.bindMatrix.copy(part.skinned.bindMatrix)
-      if (part.smooth) {
-        // The still bone, then every point on its triangles.
-        const o = rig.count * 16
-        out.fill(0, o, o + 16)
-        out[o] = 1
-        out[o + 5] = 1
-        out[o + 10] = 1
-        out[o + 15] = 1
-        part.smooth.update(sim.at, travel, out, part.preview.bindMatrix)
-        part.preview.geometry.getAttribute('position').needsUpdate = true
-        const normal = part.preview.geometry.getAttribute('normal')
-        if (normal && part.smooth.normal) normal.needsUpdate = true
-      }
-      if (handles.boneTexture) handles.boneTexture.needsUpdate = true
+  /** Puts every handle of one where the solver has it: its bone's matrix, and the one the mesh is drawn with. */
+  const draw = (part: Part, delta: number) => {
+    const { rig, sim, carriedTurn, handles } = part
+    // The skeleton swaps this array for a larger one when it makes its texture: asked for each time.
+    const out = handles.boneMatrices!
+    const s = part.scale
+    for (let n = 0; n < rig.count; n += 1) {
+      // Its whole turn: as the bones carry it, then as the cloth has turned from there.
+      const ax = sim.turn[n * 4]
+      const ay = sim.turn[n * 4 + 1]
+      const az = sim.turn[n * 4 + 2]
+      const aw = sim.turn[n * 4 + 3]
+      const bx = carriedTurn[n * 4]
+      const by = carriedTurn[n * 4 + 1]
+      const bz = carriedTurn[n * 4 + 2]
+      const bw = carriedTurn[n * 4 + 3]
+      const x = ax * bw + aw * bx + ay * bz - az * by
+      const y = ay * bw + aw * by + az * bx - ax * bz
+      const z = az * bw + aw * bz + ax * by - ay * bx
+      const w = aw * bw - ax * bx - ay * by - az * bz
+      const e0 = (1 - 2 * (y * y + z * z)) * s
+      const e1 = 2 * (x * y + w * z) * s
+      const e2 = 2 * (x * z - w * y) * s
+      const e4 = 2 * (x * y - w * z) * s
+      const e5 = (1 - 2 * (x * x + z * z)) * s
+      const e6 = 2 * (y * z + w * x) * s
+      const e8 = 2 * (x * z + w * y) * s
+      const e9 = 2 * (y * z - w * x) * s
+      const e10 = (1 - 2 * (x * x + y * y)) * s
+      const px = sim.at[n * 3] - travel.x
+      const py = sim.at[n * 3 + 1] - travel.y
+      const pz = sim.at[n * 3 + 2] - travel.z
+      const bone = handles.bones[n].matrixWorld.elements
+      bone[0] = e0
+      bone[1] = e1
+      bone[2] = e2
+      bone[4] = e4
+      bone[5] = e5
+      bone[6] = e6
+      bone[8] = e8
+      bone[9] = e9
+      bone[10] = e10
+      bone[12] = px
+      bone[13] = py
+      bone[14] = pz
+      // Bone × its rest undone: the same turn, from where the handle rests.
+      const rx = rig.rest[n * 3]
+      const ry = rig.rest[n * 3 + 1]
+      const rz = rig.rest[n * 3 + 2]
+      const o = n * 16
+      out[o] = e0
+      out[o + 1] = e1
+      out[o + 2] = e2
+      out[o + 3] = 0
+      out[o + 4] = e4
+      out[o + 5] = e5
+      out[o + 6] = e6
+      out[o + 7] = 0
+      out[o + 8] = e8
+      out[o + 9] = e9
+      out[o + 10] = e10
+      out[o + 11] = 0
+      out[o + 12] = px - (e0 * rx + e4 * ry + e8 * rz)
+      out[o + 13] = py - (e1 * rx + e5 * ry + e9 * rz)
+      out[o + 14] = pz - (e2 * rx + e6 * ry + e10 * rz)
+      out[o + 15] = 1
     }
+    // A garment moved with the gizmo is moved by its bind matrix: the copy goes with it.
+    part.preview.bindMatrix.copy(part.skinned.bindMatrix)
+    if (part.smooth) {
+      // The still bone, then every point on its triangles.
+      const o = rig.count * 16
+      out.fill(0, o, o + 16)
+      out[o] = 1
+      out[o + 5] = 1
+      out[o + 10] = 1
+      out[o + 15] = 1
+      part.smooth.update(
+        sim.at,
+        travel,
+        out,
+        part.preview.bindMatrix,
+        part.cover ? (scene) => part.cover!.settle(scene, travel, delta) : null,
+      )
+      part.preview.geometry.getAttribute('position').needsUpdate = true
+      const normal = part.preview.geometry.getAttribute('normal')
+      if (normal && part.smooth.normal) normal.needsUpdate = true
+    }
+    if (handles.boneTexture) handles.boneTexture.needsUpdate = true
   }
 
   const reset = (options: { travel?: Vector3 } = {}) => {
     if (options.travel) travel.copy(options.travel)
     carry()
     const ground = groundNow()
-    for (const part of parts) part.sim.reset(part.base, part.carriedTurn, solidsNow, ground, part.arms?.now)
-    draw()
+    // One garment after another: one worn over another meets it where it has just been drawn.
+    for (const part of parts) {
+      for (const skin of part.skins) skin.pose(travel, true)
+      part.cover?.forget()
+      part.sim.reset(
+        part.base,
+        part.carriedTurn,
+        solidsNow,
+        ground,
+        part.arms?.now,
+      )
+      draw(part, 0)
+    }
   }
 
   const step = (delta: number, options: { travel?: Vector3 } = {}) => {
     if (options.travel) travel.copy(options.travel)
     carry()
     const ground = groundNow()
-    for (const part of parts) part.sim.step(delta, part.base, part.carriedTurn, solidsNow, ground, part.arms?.now)
-    draw()
+    for (const part of parts) {
+      for (const skin of part.skins) skin.pose(travel, false)
+      part.sim.step(
+        delta,
+        part.base,
+        part.carriedTurn,
+        solidsNow,
+        ground,
+        part.arms?.now,
+      )
+      draw(part, delta)
+    }
   }
 
   reset()

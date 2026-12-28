@@ -67,7 +67,7 @@ pub mod prelude {
     #[cfg(feature = "cloth")]
     pub use crate::cloth::{Cloth, ClothStatus, ResetCloth, Wind};
     #[cfg(feature = "3d")]
-    pub use crate::outfit::{Outfit, OutfitStatus};
+    pub use crate::outfit::{Outfit, OutfitStatus, SkinContact};
     pub use crate::audio::{Audio, AudioListener, AudioMixer, PauseSound, PlaySound, Sound, SoundState, SoundStatus, StopSound};
     pub use crate::input::{Actions, GamepadDetails, Gestures, TouchButton, TouchStick, TouchStickKnob};
     pub use crate::physics::prelude::*;

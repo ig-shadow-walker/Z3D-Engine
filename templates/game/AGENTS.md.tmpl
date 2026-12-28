@@ -56,13 +56,26 @@ area.
 
 Optional add-ons for z3d (effects, systems, assets), each with its own skill. `z3d packs`
 lists them; `z3d pack add <name>` (or a pack's URL) adds one to this game (its files, its
-skill, its code), at the newest version that works with this z3d. A
+skill, its code), at the newest version the game's engine can take. A
 pack adds to the game's size: ask the person first, saying what it is and its size. The
 game's packs are in z3d.toml's `[packs]`, their skills start `z3d-pack-`, and their files in
 `assets/packs/` are the pack's: copy one to change it. `z3d packs` marks z3d's own packs as
 official. Any other pack (one added by URL or file) comes from its maker: before adding it,
 tell the person who made it, where it's from and whether it has code, and add
 it only on their yes for that pack.
+
+A note that a pack isn't tested with the game's engine isn't a problem by itself: pass it on, and
+carry on. When a pack's own code doesn't build, z3d names the pack and says what to do: don't
+patch the pack's files.
+
+### The engine's version
+
+The game stays on the engine it's made with (`z3d_engine` in Cargo.toml), also after z3d itself is
+upgraded. Moving it is the person's choice: `z3d engine upgrade` tries the newer engine (packs
+that have a version for it move too), builds the game, and puts everything back if that fails.
+Then check the game (`z3d check`, `z3d shot`). `z3d engine upgrade --undo` goes back; `--keep`
+stays on the new engine when the game's own code needs fixing for it. Never change the version in
+Cargo.toml by hand.
 
 ### Zetta 3D, and other AI 3D services (optional)
 

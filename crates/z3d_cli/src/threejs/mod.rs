@@ -140,6 +140,13 @@ pub const RUNTIME: &[(&str, &str)] = template![
     "src/z3d/outfit/cloth-freedom.ts" => "src/z3d/outfit/cloth-freedom.ts",
     "src/z3d/outfit/cloth-draw.ts" => "src/z3d/outfit/cloth-draw.ts",
     "src/z3d/outfit/cloth-draw-choice.ts" => "src/z3d/outfit/cloth-draw-choice.ts",
+    "src/z3d/outfit/cloth-skin.ts" => "src/z3d/outfit/cloth-skin.ts",
+    "src/z3d/outfit/cloth-worn-on.ts" => "src/z3d/outfit/cloth-worn-on.ts",
+    "src/z3d/outfit/cloth-layers.ts" => "src/z3d/outfit/cloth-layers.ts",
+    "src/z3d/outfit/cloth-cover.ts" => "src/z3d/outfit/cloth-cover.ts",
+    "src/z3d/outfit/cloth-faces.ts" => "src/z3d/outfit/cloth-faces.ts",
+    "src/z3d/outfit/surface-points.ts" => "src/z3d/outfit/surface-points.ts",
+    "src/z3d/outfit/weld.ts" => "src/z3d/outfit/weld.ts",
     "src/z3d/outfit/flags.ts" => "src/z3d/outfit/flags.ts",
 ];
 
@@ -471,7 +478,11 @@ pub fn check(project: &Project, json: bool) -> Result<u8> {
     ensure_packages(project, json)?;
     match typecheck(project) {
         Ok(()) => passed.push("the code typechecks".into()),
-        Err(found) => problems.extend(found),
+        Err(found) => {
+            let packs = broken_packs(project, &found);
+            problems.extend(found);
+            problems.extend(packs.iter().map(|p| json!({ "kind": "pack", "file": "", "pack": p.name, "message": p.message })));
+        }
     }
     if problems.is_empty() {
         // Start it afresh and look for errors while it loads and plays a moment.
@@ -542,6 +553,14 @@ pub fn check(project: &Project, json: bool) -> Result<u8> {
     Ok(if problems.is_empty() { 0 } else { 1 })
 }
 
+/// The game's packs with typecheck problems in their own code (src/packs/<name>/).
+fn broken_packs(project: &Project, problems: &[serde_json::Value]) -> Vec<crate::packs::Broken> {
+    crate::packs::broken(&project.dir, |name| {
+        let own = format!("src/packs/{name}/");
+        problems.iter().any(|p| p["file"].as_str().is_some_and(|f| f.starts_with(&own)))
+    })
+}
+
 /// Every file under `dir`.
 fn files_in(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -563,6 +582,9 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
 pub fn build(project: &Project, json: bool) -> Result<u8> {
     ensure_packages(project, json)?;
     if let Err(problems) = typecheck(project) {
+        if let Some(pack) = broken_packs(project, &problems).first() {
+            return Err(pack.message.clone());
+        }
         let first = problems.first().and_then(|p| p["message"].as_str()).unwrap_or("").to_string();
         return Err(format!("The code doesn't typecheck ({} problem{}; `z3d check` lists them). First: {first}", problems.len(), if problems.len() == 1 { "" } else { "s" }));
     }

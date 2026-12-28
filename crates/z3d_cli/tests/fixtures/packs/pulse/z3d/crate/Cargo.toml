@@ -8,7 +8,7 @@ publish = false
 [dependencies]
 # A version, not a path: a game's .cargo/config.toml points it at the engine on that machine
 # (in the engine's own checkout, its Cargo.toml does).
-z3d_engine = "0.1.0"
+z3d_engine = ">=0.1.0"
 
 # Bevy's Reflect derive (in z3d's fork) checks these; exported games set them (see z3d's
 # reflection.rs).

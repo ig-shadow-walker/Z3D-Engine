@@ -217,8 +217,8 @@ fn leftovers(engine: &Engine, rust: &PrivateRust) -> Result<Vec<Leftover>> {
     stale(home.join("windows/xwin"), std::slice::from_ref(&pins.windows.xwin.version));
     stale(home.join("linux/zig"), &pins.linux.zig.archive_stem().into_iter().collect::<Vec<_>>());
     stale(home.join("cache/sccache"), &pins.cache.sccache.archive_stem().into_iter().collect::<Vec<_>>());
-    // Engines other than this z3d's own; games using one are linked to the new one at
-    // their next build.
+    // Engines other than this z3d's own. A game that stays on one downloads it again at its
+    // next build (about 10 MB).
     stale(home.join("engines"), &[crate::bundle::ENGINE_VERSION.to_string()]);
     for dir in [
         home.join("rust/downloads"),

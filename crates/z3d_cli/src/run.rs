@@ -49,6 +49,8 @@ pub struct Diagnostic {
     pub notes: Vec<String>,
     /// True when it's in the game's own code rather than in the engine or a library.
     pub in_game: bool,
+    /// The crate it's in, when that's a pack's (`z3d_pack_<name>`).
+    pub pack_crate: Option<String>,
     /// The compiler's own full text of it, with the code it's about.
     pub rendered: Option<String>,
 }
@@ -65,6 +67,8 @@ pub struct BuildOutcome {
     /// Cargo's own error output, kept for failures that aren't compiler errors
     /// (a dependency that can't be resolved, for example).
     cargo_output: Vec<String>,
+    /// The game's packs whose own code didn't build.
+    pub broken_packs: Vec<crate::packs::Broken>,
 }
 
 /// How to build: optimised or not, and for which Rust target (`None` builds for this
@@ -96,14 +100,17 @@ pub const TRIM_REFLECTION_VAR: &str = "Z3D_TRIM_REFLECTION";
 pub fn prepare(json: bool) -> Result<(Project, Engine)> {
     let cwd = env::current_dir().map_err(|e| format!("Couldn't read the current folder: {e}"))?;
     let project = Project::find(&cwd)?;
-    let engine = Engine::locate()?;
+    let engine = Engine::for_game(&project.dir)?;
     if let Some(problem) = engine.fork_problem() {
         return Err(problem);
     }
     // The game's packs: on this computer, and their crates in Cargo.toml (before linking,
     // which points Cargo at them).
-    crate::packs::ensure_game(&project, json)?;
+    let packs = crate::packs::ensure_game(&project, json)?;
     let linked = project.link(&engine)?;
+    if linked.changed {
+        crate::packs::note_untested(&packs, json);
+    }
     if linked.changed && !json {
         eprintln!(
             "Linked {} to z3d_engine {} at {}",
@@ -271,6 +278,10 @@ pub fn build(project: &Project, engine: &Engine, profile: &BuildProfile, json: b
     }
     outcome.cargo_output = stderr_reader.join().unwrap_or_default();
     outcome.success = status.success();
+    if !outcome.success {
+        let crates: Vec<&str> = outcome.errors.iter().filter_map(|e| e.pack_crate.as_deref()).collect();
+        outcome.broken_packs = crate::packs::broken(&project.dir, |name| crates.contains(&crate::packs::crate_name(name).as_str()));
+    }
     Ok(outcome)
 }
 
@@ -337,7 +348,8 @@ fn apply_message(message: &Value, game_manifest: &Path, game_name: &str, outcome
         .is_some_and(|path| path == game_manifest);
     match message["reason"].as_str() {
         Some("compiler-message") => {
-            if let Some(diagnostic) = parse_diagnostic(&message["message"], from_game) {
+            if let Some(mut diagnostic) = parse_diagnostic(&message["message"], from_game) {
+                diagnostic.pack_crate = message["target"]["name"].as_str().filter(|n| n.starts_with("z3d_pack_")).map(str::to_string);
                 match diagnostic.level.as_str() {
                     "error" => outcome.errors.push(diagnostic),
                     // Warnings from the engine and libraries aren't the game's to fix.
@@ -425,6 +437,7 @@ pub fn parse_diagnostic(message: &Value, in_game: bool) -> Option<Diagnostic> {
         column: primary.and_then(|s| s["column_start"].as_u64()),
         notes,
         in_game,
+        pack_crate: None,
         rendered: message["rendered"].as_str().map(str::to_string),
     })
 }
@@ -444,11 +457,22 @@ pub fn report_build(outcome: &BuildOutcome, json: bool) {
             "errors": outcome.errors.iter().map(diagnostic_json).collect::<Vec<_>>(),
             "warnings": outcome.warnings.iter().map(diagnostic_json).collect::<Vec<_>>(),
             "cargo_errors": cargo_errors,
+            "broken_packs": outcome.broken_packs,
         }));
         return;
     }
 
+    // A pack's own errors aren't the game maker's to fix: the first says enough, unless it's
+    // the pack's maker who's looking (`z3d pack check`).
+    let brief = !outcome.broken_packs.is_empty() && !crate::packs::checking();
+    let mut shown: Vec<&str> = Vec::new();
     for diagnostic in outcome.errors.iter().chain(&outcome.warnings) {
+        if brief && let Some(krate) = &diagnostic.pack_crate {
+            if shown.contains(&krate.as_str()) {
+                continue;
+            }
+            shown.push(krate);
+        }
         eprintln!("{}", format_diagnostic(diagnostic));
     }
     for line in &cargo_errors {
@@ -467,6 +491,11 @@ pub fn report_build(outcome: &BuildOutcome, json: bool) {
             count(outcome.errors.len(), "error"),
             count(outcome.warnings.len(), "warning")
         );
+    }
+    if brief {
+        for pack in &outcome.broken_packs {
+            eprintln!("{}", pack.message);
+        }
     }
 }
 

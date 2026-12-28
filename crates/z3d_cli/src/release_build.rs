@@ -169,7 +169,8 @@ fn say_packs(packs: &Result<(Vec<Standing>, Option<String>)>, version: &str, jso
         let state = match pack.state {
             State::Ready => "ready",
             State::NotPublished => "works, but isn't published",
-            State::NeedsNewVersion => "compiles, but doesn't say it works with this z3d: people on it can't add it",
+            State::Untested => "works; people on this z3d see a note that it isn't tested with it",
+            State::ForNewer => "made for a newer z3d, so not checked",
             State::Broken => "DOESN'T COMPILE",
         };
         eprintln!("  {} {} (for z3d {}): {state}", pack.name, pack.version, pack.z3d);

@@ -5,7 +5,7 @@
 //!
 //! ```text
 //! <name>/
-//!   pack.toml            name, version, description, the z3d versions it works with, other packs it needs
+//!   pack.toml            name, version, description, the z3d versions it's tested with, other packs it needs
 //!   z3d/                 its part for Z3D games (each part optional):
 //!     crate/             a Rust crate `z3d_pack_<name>` with a plugin called `Pack`
 //!     assets/            copied into the game's assets/packs/<name>/
@@ -20,6 +20,10 @@
 //! step with that list: the pack's files in the game, its crate in Cargo.toml (pointed at the
 //! pack on this machine by `.cargo/config.toml`, like the engine), and `src/packs.rs`, which
 //! adds each crate's plugin. Copied files that someone changed are kept, unless `--force`.
+//!
+//! A pack works from the engine it was made for upwards: a new engine never refuses it. One
+//! not tested with the game's engine gets a note, and when it does turn out not to build, z3d
+//! says which pack it is ([`broken`]).
 //!
 //! Packs on this computer live in `~/.z3d/packs/<name>/<version>/`. They come from the
 //! catalog (`packs.toml` in the packs repository's newest release, with each pack's archive
@@ -69,7 +73,8 @@ pub struct Manifest {
     pub name: String,
     pub version: String,
     pub description: String,
-    /// The z3d versions it works with: a version requirement, such as "0.1".
+    /// The z3d versions it was tested with: a version requirement, such as "0.1". It works
+    /// from the oldest of them upwards; later ones it doesn't name get a note.
     pub z3d: String,
     /// Who made it: a name or an alias, shown to everyone who adds the pack.
     #[serde(default)]
@@ -90,7 +95,7 @@ pub struct Pack {
 }
 
 /// A pack's archive at an address of its own, and the archive's checksum.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Hosted {
     pub url: String,
     pub sha256: String,
@@ -232,7 +237,17 @@ impl Pack {
         walk(&self.dir).iter().filter_map(|f| fs::metadata(self.dir.join(f)).ok()).map(|m| m.len()).sum()
     }
 
-    /// Whether this z3d is a version the pack works with.
+    /// Whether the engine is one the pack was tested with.
+    pub fn tested(&self) -> bool {
+        tested_with(&self.manifest.z3d, &engine_in_use())
+    }
+
+    /// Why its crate can't be built with engines later than the one it was made for, if so.
+    fn crate_problem(&self) -> Option<String> {
+        engine_line_problem(&crate::engine::read_manifest(&self.crate_dir()?.join("Cargo.toml")).ok()?)
+    }
+
+    /// Whether the engine is new enough for the pack.
     pub fn fits_this_z3d(&self) -> Result<()> {
         fits_z3d(self.name(), self.version(), &self.manifest.z3d)
     }
@@ -270,35 +285,137 @@ fn this_z3d() -> semver::Version {
     semver::Version::parse(env!("CARGO_PKG_VERSION")).expect("z3d's own version")
 }
 
-/// Whether this z3d can use a pack that asks for z3d `requirement`, and if not, what to do.
-fn fits_z3d(name: &str, version: &str, requirement: &str) -> Result<()> {
-    let this = this_z3d();
-    let wanted = semver::VersionReq::parse(requirement).map_err(|e| format!("{name} {version}: z3d = `{requirement}`: {e}"))?;
-    if wanted.matches(&this) {
-        Ok(())
-    } else if needs_newer_z3d(requirement) {
-        Err(format!(
-            "The {name} pack {version} needs z3d {requirement}: it builds on parts of the engine newer than this z3d ({this}). \
-             `z3d upgrade` moves this computer to the newest z3d and its engine; then try again."
-        ))
+/// The engine of the game being worked on, when it isn't this z3d's own.
+static GAME_ENGINE: std::sync::Mutex<Option<semver::Version>> = std::sync::Mutex::new(None);
+
+/// Judges packs by the engine the game in `dir` is made with, from here on.
+fn judge_for(dir: &Path, kind: Kind) -> Result<()> {
+    let version = match kind {
+        Kind::Z3d => match crate::engine::game_engine(dir)? {
+            crate::engine::GameEngine::Older(version) => Some(version),
+            crate::engine::GameEngine::Own(_) => None,
+        },
+        Kind::Threejs => None,
+    };
+    *GAME_ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = version;
+    Ok(())
+}
+
+/// The engine version packs are judged by: the game's, or this z3d's.
+fn engine_in_use() -> semver::Version {
+    GAME_ENGINE.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(this_z3d)
+}
+
+/// What gets the game a newer engine.
+fn how_to_upgrade() -> String {
+    let own = this_z3d();
+    if engine_in_use() < own {
+        format!("`z3d engine upgrade` moves this game to engine {own}")
     } else {
-        Err(format!("The {name} pack {version} works with z3d {requirement}, not with this z3d ({this}): it hasn't been updated for it yet."))
+        "`z3d upgrade` moves this computer to the newest z3d and its engine".into()
     }
 }
 
-/// Whether a z3d requirement this z3d doesn't meet asks for a newer z3d (rather than an older one).
-fn needs_newer_z3d(requirement: &str) -> bool {
-    let Ok(wanted) = semver::VersionReq::parse(requirement) else { return false };
-    let this = this_z3d();
-    !wanted.matches(&this)
-        && wanted.comparators.iter().any(|c| {
-            let bound = semver::Version::new(c.major, c.minor.unwrap_or(0), c.patch.unwrap_or(0));
-            match c.op {
-                semver::Op::Greater => bound >= this,
-                semver::Op::Exact | semver::Op::GreaterEq | semver::Op::Tilde | semver::Op::Caret | semver::Op::Wildcard => bound > this,
-                _ => false,
+/// Whether a pack's `z3d` requirement names `engine`.
+fn tested_with(requirement: &str, engine: &semver::Version) -> bool {
+    semver::VersionReq::parse(requirement).is_ok_and(|r| r.matches(engine))
+}
+
+/// Why a pack's crate, by its Cargo.toml, can't be built with later engines. Cargo reads
+/// `z3d_engine = "0.1.0"` as 0.1.x only, so a pack's crate says `">=0.1.0"`; the same for
+/// `bevy`, when it names it (games point both at the engine's).
+fn engine_line_problem(manifest: &toml::Table) -> Option<String> {
+    let dependencies = manifest.get("dependencies")?;
+    let wrong: Vec<String> = ["z3d_engine", "bevy"]
+        .into_iter()
+        .filter_map(|name| {
+            let line = dependencies.get(name)?;
+            let version = line.as_str().or_else(|| line.get("version").and_then(|v| v.as_str()));
+            let wanted = version.and_then(|v| semver::VersionReq::parse(v).ok());
+            if wanted.as_ref().is_some_and(|r| r.matches(&semver::Version::new(u64::MAX, 0, 0))) {
+                return None;
+            }
+            let from = wanted.map_or_else(|| if name == "bevy" { "<its version>".into() } else { this_z3d().to_string() }, |r| crate::engine::lower_bound(&r).to_string());
+            Some(format!("{name} = \">={from}\""))
+        })
+        .collect();
+    (!wrong.is_empty()).then(|| {
+        format!("its crate's Cargo.toml must take later engines too, so a new one doesn't shut it out: {} (keep the line's features, if any)", wrong.join(" and "))
+    })
+}
+
+/// Tells about packs not tested with the engine in use.
+pub fn note_untested(packs: &[Pack], json: bool) {
+    for pack in packs.iter().filter(|p| !p.tested()) {
+        notice(
+            json,
+            "untested_pack",
+            &format!(
+                "The {} pack {} was made for z3d {} and its maker hasn't said it's tested with {}. It should work; if something looks wrong, look there first.",
+                pack.name(),
+                pack.version(),
+                pack.manifest.z3d,
+                engine_in_use()
+            ),
+        );
+    }
+}
+
+/// A pack whose own code doesn't build with the game's engine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Broken {
+    pub name: String,
+    pub version: String,
+    pub engine: String,
+    /// What to tell the person.
+    pub message: String,
+}
+
+/// The game's packs that `is_broken` picks (by pack), with what to do about each.
+pub fn broken(dir: &Path, is_broken: impl Fn(&str) -> bool) -> Vec<Broken> {
+    let engine = engine_in_use();
+    let Ok(listed) = listed(dir) else { return Vec::new() };
+    listed
+        .iter()
+        .filter(|(name, _)| is_broken(name))
+        .map(|(name, entry)| {
+            let made_for = locate(name, &entry.version).filter(|p| !p.tested()).map(|p| format!(" (it was made for z3d {})", p.manifest.z3d)).unwrap_or_default();
+            Broken {
+                name: name.clone(),
+                version: entry.version.clone(),
+                engine: engine.to_string(),
+                message: format!(
+                    "The {name} pack {} doesn't work with engine {engine}{made_for}: the errors are in the pack's own code, not in the game's. \
+                     `z3d pack update {name}` takes a newer version if there is one, and `z3d pack remove {name}` takes it out; otherwise its maker has to update it.",
+                    entry.version
+                ),
             }
         })
+        .collect()
+}
+
+/// Whether a pack is being checked by its maker, who wants every error.
+pub fn checking() -> bool {
+    CHECKING.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+}
+
+/// Whether the engine is new enough for a pack that asks for z3d `requirement`, and if not,
+/// what to do. (An engine later than the ones it names is fine: see [`note_untested`].)
+fn fits_z3d(name: &str, version: &str, requirement: &str) -> Result<()> {
+    semver::VersionReq::parse(requirement).map_err(|e| format!("{name} {version}: z3d = `{requirement}`: {e}"))?;
+    if needs_newer_z3d(requirement) {
+        return Err(format!(
+            "The {name} pack {version} needs z3d {requirement}: it builds on parts of the engine newer than {}. {}; then try again.",
+            engine_in_use(),
+            how_to_upgrade()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether a pack's z3d requirement starts at a newer engine than the one in use.
+fn needs_newer_z3d(requirement: &str) -> bool {
+    semver::VersionReq::parse(requirement).is_ok_and(|wanted| crate::engine::lower_bound(&wanted) > engine_in_use())
 }
 
 fn engine_key(kind: Kind) -> &'static str {
@@ -549,7 +666,7 @@ fn versions_in(name: &str, list: &[Listing]) -> Vec<Listing> {
     list
 }
 
-/// The newest version of pack `name` that this z3d can use (and that meets `requirement`),
+/// The newest version of pack `name` that the engine in use is new enough for (and that meets `requirement`),
 /// downloaded if it isn't on this computer yet. Says so when a newer one needs a newer z3d.
 fn get(name: &str, requirement: Option<&semver::VersionReq>, json: bool) -> Result<Pack> {
     let source = source();
@@ -578,8 +695,8 @@ fn get(name: &str, requirement: Option<&semver::VersionReq>, json: bool) -> Resu
             json,
             "newer_pack_needs_upgrade",
             &format!(
-                "The {name} pack {} is newer and needs z3d {}; this z3d ({}) takes {}. `z3d upgrade`, then `z3d pack update {name}`, moves to it.",
-                newer.version, newer.z3d, this_z3d(), chosen.version
+                "The {name} pack {} is newer and needs z3d {}; engine {} takes {}. {}; then `z3d pack update {name}` takes it.",
+                newer.version, newer.z3d, engine_in_use(), chosen.version, how_to_upgrade()
             ),
         );
     }
@@ -743,6 +860,9 @@ pub fn archive_name(name: &str, version: &str) -> String {
 /// its release).
 pub fn pack_archive(dir: &Path, output: &Path, sidecar: bool) -> Result<(PathBuf, Listing)> {
     let pack = Pack::load(dir)?;
+    if let Some(problem) = pack.crate_problem() {
+        return Err(format!("The {} pack can't be packed yet: {problem}.", pack.name()));
+    }
     fs::create_dir_all(output).map_err(|e| format!("Couldn't create {}: {e}", output.display()))?;
     let file_name = archive_name(pack.name(), pack.version());
     let path = output.join(&file_name);
@@ -890,7 +1010,7 @@ pub fn publish(names: &[String], output: Option<PathBuf>, tag: Option<String>, j
 // Packs in a game.
 
 /// A pack a game lists: its version, and its own address when it doesn't come from the catalog.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Listed {
     pub version: String,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -1156,27 +1276,33 @@ pub fn patched_crates(dir: &Path) -> Vec<PatchedCrate> {
         .collect()
 }
 
-/// Before a Z3D game builds: every pack it lists is on this computer (downloaded if not), fits
-/// this z3d, and its crates are in Cargo.toml and src/packs.rs. Files a pack copied into the
-/// game aren't touched (`z3d pack update` does that).
-pub fn ensure_game(project: &Project, json: bool) -> Result<()> {
+/// Before a Z3D game builds: every pack it lists is on this computer (downloaded if not), can
+/// be built with the game's engine, and its crates are in Cargo.toml and src/packs.rs. Files a
+/// pack copied into the game aren't touched (`z3d pack update` does that). Returns the packs.
+pub fn ensure_game(project: &Project, json: bool) -> Result<Vec<Pack>> {
+    judge_for(&project.dir, Kind::Z3d)?;
     let packs = game_packs(&project.dir, json)?;
     for pack in &packs {
         if !pack.engines().contains(&Kind::Z3d) {
             return Err(format!("z3d.toml lists the {} pack, which has no part for Z3D games (only for three.js).", pack.name()));
         }
+        // Cargo would stop with a message about versions that names no pack.
+        if !pack.tested() && let Some(problem) = pack.crate_problem() {
+            return Err(format!("The {} pack {} can't be built with engine {}: {problem}. Its maker has to change that.", pack.name(), pack.version(), engine_in_use()));
+        }
     }
     sync_code(&project.dir, &packs)?;
-    Ok(())
+    Ok(packs)
 }
 
-/// The packs the game lists, each on this computer (downloaded if not) and fitting this z3d.
+/// The packs the game lists, each on this computer (downloaded if not) and not in need of a
+/// newer engine.
 fn game_packs(dir: &Path, json: bool) -> Result<Vec<Pack>> {
     let mut packs = Vec::new();
     for (name, entry) in listed(dir)? {
         let pack = ensure(&name, &entry.version, entry.hosted.as_ref(), json)?;
         pack.fits_this_z3d().map_err(|e| {
-            format!("{e}\nThis game has it at {}: `z3d pack update {name}` moves it to the newest version that works with this z3d, if there is one.", entry.version)
+            format!("{e}\nThis game has it at {}; `z3d pack add {name}@<version>` takes an older one (`z3d pack info {name}` lists them).", entry.version)
         })?;
         packs.push(pack);
     }
@@ -1220,7 +1346,7 @@ fn apply(project: &Project, kind: Kind, old: &[Pack], new: &[Pack], keep: &BTree
     }
     if kind == Kind::Z3d {
         // The crates' folders on this computer; builds do this too.
-        if let Ok(engine) = crate::engine::Engine::find() {
+        if let Ok(engine) = crate::engine::Engine::find_for_game(dir) {
             if project.link(&engine)?.changed {
                 changes.push(Change { path: ".cargo/config.toml (where the packs' crates are)".into(), action: "written" });
             }
@@ -1233,6 +1359,7 @@ fn here() -> Result<(Project, Kind)> {
     let cwd = env::current_dir().map_err(|e| format!("Couldn't read the current folder: {e}"))?;
     let project = Project::find(&cwd).map_err(|_| "Packs are added to a game: run this in a game's folder (or create one with `z3d new`).".to_string())?;
     let kind = Kind::of(&project.dir);
+    judge_for(&project.dir, kind)?;
     Ok((project, kind))
 }
 
@@ -1317,6 +1444,7 @@ fn outside_pack_warning(pack: &Pack, kind: Kind) -> String {
 }
 
 pub fn add_to(project: &Project, kind: Kind, requests: &[String], sha256: Option<String>, force: bool, json: bool) -> Result<u8> {
+    judge_for(&project.dir, kind)?;
     if sha256.is_some() && requests.len() != 1 {
         return Err("--sha256 goes with one pack's URL or archive at a time.".into());
     }
@@ -1348,6 +1476,7 @@ pub fn add_to(project: &Project, kind: Kind, requests: &[String], sha256: Option
     }
     let changes = apply(project, kind, &old, &new, &BTreeMap::new(), force)?;
     report("added", &added, &changes, &new, kind, json);
+    note_untested(&new, json);
     Ok(0)
 }
 
@@ -1387,7 +1516,7 @@ pub fn remove(name: &str, force: bool, json: bool) -> Result<u8> {
     Ok(0)
 }
 
-/// `z3d pack update [name]`: to the newest version this z3d can use.
+/// `z3d pack update [name]`: to the newest version the game's engine can take.
 pub fn update(name: Option<&str>, force: bool, json: bool) -> Result<u8> {
     let (project, kind) = here()?;
     let listed = listed(&project.dir)?;
@@ -1401,49 +1530,89 @@ pub fn update(name: Option<&str>, force: bool, json: bool) -> Result<u8> {
         let version = &entry.version;
         let pack = if !name.is_none_or(|n| n == pack_name) {
             ensure(pack_name, version, entry.hosted.as_ref(), json)?
-        } else if let Some(hosted) = &entry.hosted {
-            // A pack from its own address: whatever that address holds now (a newer version
-            // when its maker replaced the archive), if it still works with this z3d.
-            match published_sha256(&hosted.url) {
-                Ok(sha256) if sha256 != hosted.sha256 => {
-                    let newest = download_url(&hosted.url, Some(&sha256), json)?;
-                    if newest.name() != pack_name.as_str() {
-                        return Err(format!("{} now holds the {} pack instead of {pack_name}.", hosted.url, newest.name()));
-                    }
-                    newest.fits_this_z3d()?;
-                    if version_of(newest.version()) < version_of(version) {
-                        return Err(format!("{} now holds the {pack_name} pack {}, older than this game's {version}; kept {version}.", hosted.url, newest.version()));
-                    }
-                    if newest.version() != version {
-                        updated.push(format!("{pack_name} {version} → {}", newest.version()));
-                    }
-                    newest
-                }
-                Ok(_) => ensure(pack_name, version, Some(hosted), json)?,
-                Err(problem) => {
-                    notice(json, "pack_address", &format!("Couldn't check {} for a newer {pack_name} ({problem}); kept {version}.", hosted.url));
-                    ensure(pack_name, version, Some(hosted), json)?
-                }
-            }
         } else {
-            let newest = get(pack_name, None, json)?;
-            if version_of(newest.version()) < version_of(version) {
-                // The newest this z3d can use is older than the game's: keep the game's (the
-                // build says what to do if it no longer works with this z3d).
-                ensure(pack_name, version, None, json)?
-            } else {
-                if newest.version() != version {
-                    updated.push(format!("{pack_name} {version} → {}", newest.version()));
-                }
-                newest
-            }
+            newest(pack_name, entry, &mut updated, json)?
         };
         new.push(pack);
     }
     let new = with_needs(new, json)?;
     let changes = apply(&project, kind, &old, &new, &BTreeMap::new(), force)?;
     report("updated", &updated, &changes, &new, kind, json);
+    note_untested(&new, json);
     Ok(0)
+}
+
+/// The newest version of a pack the game has at `entry` that its engine can take: from the
+/// catalog, or from the pack's own address. What it moved from is in `updated`.
+fn newest(pack_name: &str, entry: &Listed, updated: &mut Vec<String>, json: bool) -> Result<Pack> {
+    let version = &entry.version;
+    let pack = if let Some(hosted) = &entry.hosted {
+        // A pack from its own address: whatever that address holds now (a newer version
+        // when its maker replaced the archive), if the game's engine is new enough for it.
+        match published_sha256(&hosted.url) {
+            Ok(sha256) if sha256 != hosted.sha256 => {
+                let newest = download_url(&hosted.url, Some(&sha256), json)?;
+                if newest.name() != pack_name {
+                    return Err(format!("{} now holds the {} pack instead of {pack_name}.", hosted.url, newest.name()));
+                }
+                newest.fits_this_z3d()?;
+                if version_of(newest.version()) < version_of(version) {
+                    return Err(format!("{} now holds the {pack_name} pack {}, older than this game's {version}; kept {version}.", hosted.url, newest.version()));
+                }
+                if newest.version() != version {
+                    updated.push(format!("{pack_name} {version} → {}", newest.version()));
+                }
+                newest
+            }
+            Ok(_) => ensure(pack_name, version, Some(hosted), json)?,
+            Err(problem) => {
+                notice(json, "pack_address", &format!("Couldn't check {} for a newer {pack_name} ({problem}); kept {version}.", hosted.url));
+                ensure(pack_name, version, Some(hosted), json)?
+            }
+        }
+    } else {
+        let newest = get(pack_name, None, json)?;
+        if version_of(newest.version()) < version_of(version) {
+            // The newest the engine can take is older than the game's: keep the game's (the
+            // build says what to do about it).
+            ensure(pack_name, version, None, json)?
+        } else {
+            if newest.version() != version {
+                updated.push(format!("{pack_name} {version} → {}", newest.version()));
+            }
+            newest
+        }
+    };
+    Ok(pack)
+}
+
+/// Sets the game's packs to `packs` (as z3d.toml lists them), for the engine it's on now.
+pub fn set_all(project: &Project, packs: &BTreeMap<String, Listed>, json: bool) -> Result<()> {
+    judge_for(&project.dir, Kind::Z3d)?;
+    let (old, _) = current(&project.dir, false, json)?;
+    let new = packs.iter().map(|(name, entry)| ensure(name, &entry.version, entry.hosted.as_ref(), json)).collect::<Result<Vec<Pack>>>()?;
+    apply(project, Kind::Z3d, &old, &new, &BTreeMap::new(), false)?;
+    Ok(())
+}
+
+/// After the game moved to another engine: takes the newest version of each of its packs that
+/// isn't tested with it (a pack's fix for a new engine needs that engine, so the two move
+/// together). Packs without a newer version stay. Returns what changed.
+pub fn follow_engine(project: &Project, json: bool) -> Result<Vec<String>> {
+    judge_for(&project.dir, Kind::Z3d)?;
+    let (old, _) = current(&project.dir, false, json)?;
+    let listed = listed(&project.dir)?;
+    let mut updated = Vec::new();
+    let mut new = Vec::new();
+    for pack in &old {
+        let newer = if pack.tested() { None } else { newest(pack.name(), &listed[pack.name()], &mut updated, json).ok() };
+        new.push(newer.unwrap_or_else(|| pack.clone()));
+    }
+    if !updated.is_empty() {
+        let new = with_needs(new, json)?;
+        apply(project, Kind::Z3d, &old, &new, &BTreeMap::new(), false)?;
+    }
+    Ok(updated)
 }
 
 /// Where the game uses `pack` outside the pack's own files: its files' paths
@@ -1546,6 +1715,9 @@ pub fn list(json: bool) -> Result<u8> {
     let game = env::current_dir().ok().and_then(|cwd| Project::find(&cwd).ok());
     let in_game = game.as_ref().and_then(|p| listed(&p.dir).ok()).unwrap_or_default();
     let kind = game.as_ref().map(|p| Kind::of(&p.dir));
+    if let (Some(game), Some(kind)) = (&game, kind) {
+        judge_for(&game.dir, kind)?;
+    }
     let listings: &[Listing] = available.as_deref().unwrap_or(&[]);
     let mut names: BTreeSet<String> = listings.iter().map(|l| l.name.clone()).collect();
     if let Ok(entries) = store().and_then(|s| fs::read_dir(s).map_err(|e| e.to_string())) {
@@ -1562,7 +1734,7 @@ pub fn list(json: bool) -> Result<u8> {
         })
         .collect();
     if json {
-        emit(json!({ "event": "packs", "z3d": this_z3d().to_string(), "source": describe_source(&source), "source_error": available.as_ref().err(), "packs": rows, "game": game.as_ref().map(|g| &g.name), "game_packs": in_game }));
+        emit(json!({ "event": "packs", "z3d": engine_in_use().to_string(), "source": describe_source(&source), "source_error": available.as_ref().err(), "packs": rows, "game": game.as_ref().map(|g| &g.name), "game_packs": in_game }));
         return Ok(0);
     }
     if let Err(problem) = &available {
@@ -1580,7 +1752,7 @@ pub fn list(json: bool) -> Result<u8> {
     if ours.is_empty() {
         println!("No official packs yet in {}.", describe_source(&source));
     } else {
-        println!("Official packs ({}; this is z3d {}):", describe_source(&source), this_z3d());
+        println!("Official packs ({}; this is z3d {}):", describe_source(&source), engine_in_use());
         ours.into_iter().for_each(print_row);
     }
     if !others.is_empty() {
@@ -1611,9 +1783,12 @@ fn row(name: &str, versions: &[Listing], in_game: Option<&Listed>) -> serde_json
         (_, None) => notes.push("not available from here".into()),
         (None, Some(newest)) => notes.push(fits_z3d(name, &newest.version, &newest.z3d).err().unwrap_or_default()),
         (Some(usable), Some(newest)) if newest.version != usable.version && needs_newer_z3d(&newest.z3d) => {
-            notes.push(format!("{} needs z3d {}: `z3d upgrade` for it", newest.version, newest.z3d))
+            notes.push(format!("{} needs z3d {}: {}", newest.version, newest.z3d, how_to_upgrade()))
         }
         _ => {}
+    }
+    if let Some(usable) = usable.filter(|l| !tested_with(&l.z3d, &engine_in_use())) {
+        notes.push(format!("made for z3d {}, not tested with {}", usable.z3d, engine_in_use()));
     }
     let stored = stored_versions(name);
     if !stored.is_empty() {
@@ -1623,7 +1798,7 @@ fn row(name: &str, versions: &[Listing], in_game: Option<&Listed>) -> serde_json
         "name": name,
         "version": shown.map(|l| &l.version),
         "usable": usable.map(|l| &l.version),
-        "versions": versions.iter().map(|l| json!({ "version": l.version, "z3d": l.z3d, "fits": fits_z3d(name, &l.version, &l.z3d).is_ok() })).collect::<Vec<_>>(),
+        "versions": versions.iter().map(|l| json!({ "version": l.version, "z3d": l.z3d, "fits": fits_z3d(name, &l.version, &l.z3d).is_ok(), "tested": tested_with(&l.z3d, &engine_in_use()) })).collect::<Vec<_>>(),
         "description": shown.map(|l| &l.description),
         "engines": shown.map(|l| &l.engines),
         "size": shown.map(|l| human_size(l.size)),
@@ -1637,6 +1812,9 @@ fn row(name: &str, versions: &[Listing], in_game: Option<&Listed>) -> serde_json
 /// `z3d pack info <name, URL, archive or folder>`: what's in a pack for each engine, and (for
 /// one by name) its versions and the z3d each needs.
 pub fn info(request: &str, json: bool) -> Result<u8> {
+    if let Some(game) = env::current_dir().ok().and_then(|cwd| Project::find(&cwd).ok()) {
+        judge_for(&game.dir, Kind::of(&game.dir))?;
+    }
     let versions = match parse_request(request)? {
         Request::Named(name, _) => versions_of(&name, &source()).0,
         _ => Vec::new(),
@@ -1663,7 +1841,7 @@ pub fn info(request: &str, json: bool) -> Result<u8> {
         .collect();
     let version_rows: Vec<serde_json::Value> = versions
         .iter()
-        .map(|l| json!({ "version": l.version, "z3d": l.z3d, "fits": fits_z3d(&name, &l.version, &l.z3d).err() }))
+        .map(|l| json!({ "version": l.version, "z3d": l.z3d, "fits": fits_z3d(&name, &l.version, &l.z3d).err(), "tested": tested_with(&l.z3d, &engine_in_use()) }))
         .collect();
     if json {
         emit(json!({ "event": "pack", "name": name, "version": pack.version(), "description": pack.manifest.description, "official": official, "author": pack.manifest.author, "z3d": pack.manifest.z3d, "requires": pack.manifest.requires, "size_bytes": pack.size(), "folder": pack.dir, "hosted": pack.hosted, "in_game": in_game, "parts": parts, "versions": version_rows }));
@@ -1677,7 +1855,7 @@ pub fn info(request: &str, json: bool) -> Result<u8> {
         println!("  Not official: from {from}.");
     }
     println!("  By {}.", pack.manifest.author);
-    println!("  Works with z3d {}; {} on disk, at {}", pack.manifest.z3d, human_size(pack.size()), pack.dir.display());
+    println!("  Made for z3d {} (and works upwards); {} on disk, at {}", pack.manifest.z3d, human_size(pack.size()), pack.dir.display());
     if !pack.manifest.requires.is_empty() {
         let needs: Vec<String> = pack.manifest.requires.iter().map(|(n, r)| format!("{n} {r}")).collect();
         println!("  Needs the packs: {}", needs.join(", "));
@@ -1685,13 +1863,13 @@ pub fn info(request: &str, json: bool) -> Result<u8> {
     if let Some(version) = &in_game {
         println!("  This game has {version}.");
     }
-    if versions.len() > 1 || versions.iter().any(|l| fits_z3d(&name, &l.version, &l.z3d).is_err()) {
-        println!("\nVersions (this is z3d {}):", this_z3d());
+    if versions.len() > 1 || versions.iter().any(|l| !tested_with(&l.z3d, &engine_in_use())) {
+        println!("\nVersions (for engine {}):", engine_in_use());
         for l in &versions {
             let status = match fits_z3d(&name, &l.version, &l.z3d) {
-                Ok(()) => "works with this z3d".to_string(),
-                Err(_) if needs_newer_z3d(&l.z3d) => "needs a newer z3d (`z3d upgrade`)".to_string(),
-                Err(_) => "for an older z3d".to_string(),
+                Ok(()) if tested_with(&l.z3d, &engine_in_use()) => "tested with this one".to_string(),
+                Ok(()) => "for an older one; not tested with this one, but can be tried".to_string(),
+                Err(_) => format!("needs a newer one: {}", how_to_upgrade()),
             };
             println!("  {:<10} z3d {:<14} {status}", l.version, l.z3d);
         }
@@ -1778,7 +1956,7 @@ pub fn new_pack(folder: &Path, parts: Parts, description: Option<String>, author
     let description = ask(description, "--description", "a description (one sentence: what it adds to a game)")?;
     let author = ask(author, "--author", "your name or an alias (everyone who adds the pack sees it)")?;
     let quoted = |text: &str| toml_edit::Value::from(text).to_string().trim().to_string();
-    let this = this_z3d();
+    let this = engine_in_use();
     let krate = crate_name(&name);
     let skill = format!("z3d-pack-{name}");
     let title = crate::export::title_case(&name);
@@ -1795,12 +1973,14 @@ pub fn new_pack(folder: &Path, parts: Parts, description: Option<String>, author
                  author = {author}\n\
                  # Raise it whenever the contents change (games pin versions).\n\
                  version = \"0.1.0\"\n\
-                 # The z3d versions it works with: \"{major}.{minor}\" is {major}.{minor}.x; \">={major}.{minor}\" is {major}.{minor} and later.\n\
+                 # The z3d versions you tested it with. It works from the oldest upwards; people on a later one\n\
+                 # see a note until you add it: \">={major}.{minor}, <{major}.{next}\" is {major}.{minor} up to (not including) {major}.{next}.\n\
                  z3d = \"{major}.{minor}\"\n",
                 description = quoted(&description),
                 author = quoted(&author),
                 major = this.major,
-                minor = this.minor
+                minor = this.minor,
+                next = this.minor + 2
             ),
         ),
         (
@@ -1825,8 +2005,9 @@ pub fn new_pack(folder: &Path, parts: Parts, description: Option<String>, author
             format!(
                 "[package]\nname = \"{krate}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n\n\
                  [dependencies]\n\
-                 # A version, not a path: each game points it at the engine on that computer.\n\
-                 z3d_engine = \"{this}\"\n\n\
+                 # A version, not a path: each game points it at the engine on that computer. \">=\", so\n\
+                 # games on later engines can take the pack.\n\
+                 z3d_engine = \">={this}\"\n\n\
                  [lints.rust]\n\
                  unexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg(z3d_reflect_trim)\", \"cfg(z3d_keep, values(any()))\"] }}\n"
             ),
@@ -1946,6 +2127,12 @@ pub fn check(folder: &Path, json: bool) -> Result<u8> {
     if !big.is_empty() {
         warnings.push(format!("files over 20 MB (every game that takes the pack carries them): {}", big.join(", ")));
     }
+    if let Some(problem) = pack.crate_problem() {
+        problems.push(problem);
+    }
+    if !pack.tested() && pack.fits_this_z3d().is_ok() {
+        warnings.push(format!("pack.toml's z3d = \"{}\" doesn't name this z3d ({}): games on it see a note. If the pack works with it, {}", pack.manifest.z3d, engine_in_use(), say_tested(&pack)));
+    }
     match pack.fits_this_z3d() {
         Err(problem) => warnings.push(format!("not compiled: {problem}")),
         Ok(()) => {
@@ -2014,19 +2201,21 @@ pub struct Standing {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
-    /// Works, says so, and a version that says so is out.
+    /// Works, and a version tested with this z3d is out.
     Ready,
-    /// Works and says so, but no version that says so is out.
+    /// Works, but no version for this z3d is out.
     NotPublished,
-    /// Compiles, but its pack.toml doesn't list this z3d: people on it are refused the pack.
-    NeedsNewVersion,
+    /// Works, but its pack.toml doesn't name this z3d: people on it see a note.
+    Untested,
+    /// Made for a newer z3d than this one, so not compiled.
+    ForNewer,
     /// Doesn't compile with this z3d.
     Broken,
 }
 
-/// Checks every official pack against this z3d, before it's released: whether it says it works
-/// with it, whether it really compiles (one that doesn't say so is tried as if it did), and
-/// whether a version people can use is out. Returns the packs, and what couldn't be looked up.
+/// Checks every official pack against this z3d, before it's released: whether it compiles,
+/// whether it says it's tested with it, and whether a version for it is out. Returns the
+/// packs, and what couldn't be looked up. (Everyone else's packs are their makers' to check.)
 pub fn for_release(json: bool) -> Result<(Vec<Standing>, Option<String>)> {
     let dir = sources_dir().ok_or_else(|| format!("the packs repository ({REPOSITORY}) isn't checked out beside the engine as {CHECKOUT}/"))?;
     let (catalog, unknown) = match published_catalog() {
@@ -2036,71 +2225,53 @@ pub fn for_release(json: bool) -> Result<(Vec<Standing>, Option<String>)> {
     let mut standings = Vec::new();
     for pack in folder_packs(&dir)? {
         if !json {
-            eprintln!("Checking the {} pack with z3d {}...", pack.name(), this_z3d());
+            eprintln!("Checking the {} pack with z3d {}...", pack.name(), engine_in_use());
         }
-        let says_so = pack.fits_this_z3d().is_ok();
-        let tried = if says_so {
-            Ok(pack.clone())
+        let problems = if pack.fits_this_z3d().is_err() {
+            Vec::new()
+        } else if let Some(problem) = pack.crate_problem() {
+            vec![problem]
         } else {
-            as_if_for_this_z3d(&pack, &store()?.join(".check/as-if").join(pack.name()))
+            compile(&pack, json).1
         };
-        let problems = match tried {
-            Ok(tried) => compile(&tried, json).1,
-            Err(problem) => vec![problem],
-        };
-        standings.push(standing(&pack, says_so, problems, catalog.as_deref()));
+        standings.push(standing(&pack, problems, catalog.as_deref()));
     }
-    let _ = fs::remove_dir_all(store()?.join(".check/as-if"));
     Ok((standings, unknown))
 }
 
-fn standing(pack: &Pack, says_so: bool, problems: Vec<String>, catalog: Option<&[Listing]>) -> Standing {
-    let this = this_z3d();
-    let series = if this.major == 0 { format!("0.{}", this.minor) } else { this.major.to_string() };
+/// What a maker writes once a pack works with this z3d too.
+fn say_tested(pack: &Pack) -> String {
+    let this = engine_in_use();
+    let from = semver::VersionReq::parse(&pack.manifest.z3d).map(|r| crate::engine::lower_bound(&r)).unwrap_or_else(|_| this.clone());
+    let from = if from.patch == 0 { format!("{}.{}", from.major, from.minor) } else { from.to_string() };
+    let below = if this.major == 0 { format!("0.{}", this.minor + 1) } else { (this.major + 1).to_string() };
+    format!("set z3d = \">={from}, <{below}\" there")
+}
+
+fn standing(pack: &Pack, problems: Vec<String>, catalog: Option<&[Listing]>) -> Standing {
+    let this = engine_in_use();
     let out: Vec<&Listing> = catalog.unwrap_or_default().iter().filter(|l| l.name == pack.name()).collect();
     let usable_out = out.iter().any(|l| fits_z3d(&l.name, &l.version, &l.z3d).is_ok());
+    let tested_out = out.iter().any(|l| tested_with(&l.z3d, &this));
     // A version that's out never changes: new contents need a new one.
     let raise = if out.iter().any(|l| l.version == pack.version()) { format!(", raise its version ({} is out)", pack.version()) } else { String::new() };
-    let engine = if pack.crate_dir().is_some() { " and z3d_engine's version in its crate's Cargo.toml" } else { "" };
     let publish = format!("`z3d pack publish {}`", pack.name());
-    let (state, todo) = if !problems.is_empty() {
-        let list = if says_so { String::new() } else { format!(", set z3d = \"{series}\" in its pack.toml{engine}") };
-        (State::Broken, format!("fix it for z3d {this}{list}{raise}, then {publish}"))
-    } else if !says_so {
-        (State::NeedsNewVersion, format!("set z3d = \"{series}\" in its pack.toml{engine}{raise}, then {publish}"))
-    } else if catalog.is_some() && !usable_out {
-        (State::NotPublished, publish)
+    let (state, todo) = if pack.fits_this_z3d().is_err() {
+        (State::ForNewer, String::new())
+    } else if !problems.is_empty() {
+        (State::Broken, format!("fix it for z3d {this}{raise}, then {publish}"))
+    } else if catalog.is_some() && !(if pack.tested() { tested_out } else { usable_out }) {
+        (State::NotPublished, if raise.is_empty() { publish } else { format!("{}, then {publish}", raise.trim_start_matches(", ")) })
+    } else if !pack.tested() {
+        (State::Untested, format!("try it in a game, {} in its pack.toml{raise}, then {publish}", say_tested(pack).trim_end_matches(" there")))
     } else {
         (State::Ready, String::new())
     };
     Standing { name: pack.name().into(), version: pack.version().into(), z3d: pack.manifest.z3d.clone(), state, problems, todo }
 }
 
-/// A copy of `pack` in `to` that says it works with this z3d: what it would be with only its
-/// version lines changed. (Cargo refuses a crate that asks for another engine version.)
-fn as_if_for_this_z3d(pack: &Pack, to: &Path) -> Result<Pack> {
-    let this = this_z3d().to_string();
-    let _ = fs::remove_dir_all(to);
-    for file in walk(&pack.dir) {
-        let target = to.join(&file);
-        fs::create_dir_all(target.parent().unwrap()).map_err(|e| format!("Couldn't create {}: {e}", target.display()))?;
-        fs::copy(pack.dir.join(&file), &target).map_err(|e| format!("Couldn't copy {file}: {e}"))?;
-    }
-    let change = |file: &Path, with: &dyn Fn(&mut DocumentMut)| -> Result<()> {
-        let text = fs::read_to_string(file).map_err(|e| format!("Couldn't read {}: {e}", file.display()))?;
-        let mut doc: DocumentMut = text.parse().map_err(|e| format!("{} isn't valid TOML: {e}", file.display()))?;
-        with(&mut doc);
-        fs::write(file, doc.to_string()).map_err(|e| format!("Couldn't write {}: {e}", file.display()))
-    };
-    change(&to.join(MANIFEST), &|doc| doc["z3d"] = toml_edit::value(format!("={this}")))?;
-    if pack.crate_dir().is_some() {
-        change(&to.join("z3d/crate/Cargo.toml"), &|doc| set_engine_version(doc, &this))?;
-    }
-    Pack::load(to)
-}
-
 /// Points a Cargo.toml's z3d_engine dependency at `version`, keeping its features.
-fn set_engine_version(doc: &mut DocumentMut, version: &str) {
+pub fn set_engine_version(doc: &mut DocumentMut, version: &str) {
     let Some(engine) = doc.get_mut("dependencies").and_then(|d| d.get_mut("z3d_engine")) else { return };
     match engine.as_table_like_mut() {
         Some(table) => {
@@ -2148,7 +2319,7 @@ fn compile_z3d(pack: &Pack, json: bool) -> Result<std::result::Result<String, Ve
     let cargo = dir.join("Cargo.toml");
     let text = fs::read_to_string(&cargo).map_err(|e| format!("Couldn't read {}: {e}", cargo.display()))?;
     let mut doc: DocumentMut = text.parse().map_err(|e| format!("Cargo.toml isn't valid TOML: {e}"))?;
-    set_engine_version(&mut doc, &this_z3d().to_string());
+    set_engine_version(&mut doc, &engine_in_use().to_string());
     if doc.to_string() != text {
         fs::write(&cargo, doc.to_string()).map_err(|e| format!("Couldn't write {}: {e}", cargo.display()))?;
     }
@@ -2167,11 +2338,11 @@ fn compile_z3d(pack: &Pack, json: bool) -> Result<std::result::Result<String, Ve
     };
     let outcome = crate::run::build(&project, &engine, &profile, json)?;
     if outcome.success {
-        let what = if pack.crate_dir().is_some() { format!("its crate {} builds in a Z3D game with z3d {}", pack.crate_name(), this_z3d()) } else { "its Z3D part goes into a Z3D game".to_string() };
+        let what = if pack.crate_dir().is_some() { format!("its crate {} builds in a Z3D game with z3d {}", pack.crate_name(), engine_in_use()) } else { "its Z3D part goes into a Z3D game".to_string() };
         Ok(Ok(what))
     } else {
         crate::run::report_build(&outcome, json);
-        Ok(Err(vec![format!("its Z3D part doesn't build in a Z3D game with z3d {} (the compiler's messages are above)", this_z3d())]))
+        Ok(Err(vec![format!("its Z3D part doesn't build in a Z3D game with z3d {} (the compiler's messages are above)", engine_in_use())]))
     }
 }
 
@@ -2490,72 +2661,62 @@ mod tests {
 
     #[test]
     fn versions_say_what_to_do() {
-        let this = this_z3d();
+        let this = engine_in_use();
         let next_minor = format!(">={}.{}", this.major, this.minor + 1);
-        assert!(fits_z3d("x", "1.0.0", &format!(">={}.{}", this.major, this.minor)).is_ok(), "from this version upwards");
         assert!(fits_z3d("x", "1.0.0", &format!("{}.{}", this.major, this.minor)).is_ok());
+        assert!(tested_with(&format!("{}.{}", this.major, this.minor), &this));
         assert!(needs_newer_z3d(&next_minor));
         assert!(fits_z3d("x", "1.0.0", &next_minor).unwrap_err().contains("z3d upgrade"));
-        assert!(!needs_newer_z3d("<0.0.1"));
-        assert!(fits_z3d("x", "1.0.0", "<0.0.1").unwrap_err().contains("hasn't been updated"));
+        // Made for an older z3d: not tested with this one, and never refused for it.
+        for older in ["0.0.1", "<0.0.2", "=0.0.3", "0.0"] {
+            assert!(fits_z3d("x", "1.0.0", older).is_ok(), "{older}");
+            assert!(!tested_with(older, &this), "{older}");
+        }
         // A range with an upper end: newer than this one is still an upgrade.
         assert!(needs_newer_z3d(&format!(">={}.{}, <{}.{}", this.major, this.minor + 1, this.major, this.minor + 4)));
     }
 
     #[test]
-    fn a_release_says_which_packs_need_work() {
-        let this = this_z3d();
-        let mut pack = Pack::load(&fixture_packs().join("pulse")).unwrap();
-        let out = |version: &str, z3d: &str| Listing { version: version.into(), z3d: z3d.into(), ..pack.listing() };
-        let fits = out(pack.version(), &format!("={this}"));
-        let old = out(pack.version(), "<0.0.1");
-        let broken = || vec!["its Z3D part doesn't build".to_string()];
-
-        assert_eq!(standing(&pack, true, Vec::new(), Some(std::slice::from_ref(&fits))).state, State::Ready);
-        assert_eq!(standing(&pack, true, Vec::new(), Some(&[])).state, State::NotPublished);
-        assert_eq!(standing(&pack, true, Vec::new(), Some(std::slice::from_ref(&old))).state, State::NotPublished, "what's out is for an older z3d");
-        assert_eq!(standing(&pack, true, broken(), Some(&[fits])).state, State::Broken);
-        // The catalog couldn't be read: nothing is claimed about what's out.
-        assert_eq!(standing(&pack, true, Vec::new(), None).state, State::Ready);
-
-        pack.manifest.z3d = "<0.0.1".into();
-        let behind = standing(&pack, false, Vec::new(), Some(&[]));
-        assert_eq!(behind.state, State::NeedsNewVersion);
-        assert!(behind.todo.contains("set z3d = ") && behind.todo.contains("z3d pack publish pulse") && !behind.todo.contains("raise"), "{}", behind.todo);
-        // The version that's out can't be changed.
-        assert!(standing(&pack, false, Vec::new(), Some(&[old])).todo.contains("raise its version"));
+    fn crates_take_later_engines() {
+        let takes = |line: &str| {
+            let manifest: toml::Table = format!("[dependencies]\n{line}").parse().unwrap();
+            engine_line_problem(&manifest).is_none()
+        };
+        assert!(takes("z3d_engine = \">=0.1.0\""));
+        assert!(takes("z3d_engine = { version = \">=0.1.0\", features = [\"vfx\"] }"));
+        assert!(takes("rand = \"0.9\""), "a crate without the engine");
+        assert!(!takes("z3d_engine = \"0.1.0\""));
+        assert!(!takes("z3d_engine = \">=0.1, <0.3\""));
+        assert!(!takes("z3d_engine = { path = \"../engine\" }"));
+        assert!(!takes("z3d_engine = \">=0.1.0\"\nbevy = { version = \"0.20.1\", default-features = false }"));
+        assert!(takes("z3d_engine = \">=0.1.0\"\nbevy = { version = \">=0.20.1\", default-features = false }"));
     }
 
     #[test]
-    fn a_pack_for_another_z3d_is_tried_as_if_for_this_one() {
-        let this = this_z3d().to_string();
-        let source = scratch("as-if-source");
-        let pulse = Pack::load(&fixture_packs().join("pulse")).unwrap();
-        for file in walk(&pulse.dir) {
-            fs::create_dir_all(source.join(&file).parent().unwrap()).unwrap();
-            fs::copy(pulse.dir.join(&file), source.join(&file)).unwrap();
-        }
-        let manifest = fs::read_to_string(source.join(MANIFEST)).unwrap();
-        let line = manifest.lines().find(|l| l.starts_with("z3d = ")).unwrap().to_string();
-        fs::write(source.join(MANIFEST), manifest.replace(&line, "z3d = \"<0.0.1\"")).unwrap();
-        let pack = Pack::load(&source).unwrap();
-        assert!(pack.fits_this_z3d().is_err());
+    fn a_release_says_which_packs_need_work() {
+        let this = engine_in_use();
+        let mut pack = Pack::load(&fixture_packs().join("pulse")).unwrap();
+        let out = |version: &str, z3d: &str| Listing { version: version.into(), z3d: z3d.into(), ..pack.listing() };
+        let tested = out(pack.version(), &format!("={this}"));
+        let older = out(pack.version(), "0.0.1");
+        let newer = out("9.0.0", ">=99");
+        let broken = || vec!["its Z3D part doesn't build".to_string()];
 
-        let copy = scratch("as-if");
-        let tried = as_if_for_this_z3d(&pack, &copy).unwrap();
-        tried.fits_this_z3d().unwrap();
-        assert_eq!(walk(&copy), walk(&source));
-        assert!(Pack::load(&source).unwrap().fits_this_z3d().is_err(), "the pack itself isn't touched");
+        assert_eq!(standing(&pack, Vec::new(), Some(std::slice::from_ref(&tested))).state, State::Ready);
+        assert_eq!(standing(&pack, Vec::new(), Some(&[])).state, State::NotPublished);
+        assert_eq!(standing(&pack, Vec::new(), Some(std::slice::from_ref(&older))).state, State::NotPublished, "what's out isn't tested with this one");
+        assert_eq!(standing(&pack, broken(), Some(&[tested])).state, State::Broken);
+        // The catalog couldn't be read: nothing is claimed about what's out.
+        assert_eq!(standing(&pack, Vec::new(), None).state, State::Ready);
 
-        let mut doc: DocumentMut = "[dependencies]\nz3d_engine = { version = \"0.0.1\", features = [\"vfx\"] }\n".parse().unwrap();
-        set_engine_version(&mut doc, &this);
-        assert_eq!(doc["dependencies"]["z3d_engine"]["version"].as_str(), Some(this.as_str()));
-        assert!(doc.to_string().contains("features = [\"vfx\"]"));
-        let mut doc: DocumentMut = "[dependencies]\nz3d_engine = \"0.0.1\"\n".parse().unwrap();
-        set_engine_version(&mut doc, &this);
-        assert_eq!(doc["dependencies"]["z3d_engine"].as_str(), Some(this.as_str()));
-        let _ = fs::remove_dir_all(&source);
-        let _ = fs::remove_dir_all(&copy);
+        pack.manifest.z3d = "0.0.1".into();
+        let behind = standing(&pack, Vec::new(), Some(std::slice::from_ref(&older)));
+        assert_eq!(behind.state, State::Untested);
+        assert!(behind.todo.contains("raise its version") && behind.todo.contains("z3d pack publish pulse"), "{}", behind.todo);
+        assert_eq!(standing(&pack, Vec::new(), Some(&[newer])).state, State::NotPublished, "nobody on this z3d can take what's out");
+
+        pack.manifest.z3d = ">=99".into();
+        assert_eq!(standing(&pack, Vec::new(), Some(&[older])).state, State::ForNewer);
     }
 
     #[test]

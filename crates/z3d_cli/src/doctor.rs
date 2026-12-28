@@ -158,7 +158,13 @@ pub fn exit_code(sections: &[Section], only: Option<Target>) -> u8 {
 // ---------- Engine, Rust and the current game ----------
 
 fn engine_section() -> (Section, Option<Engine>) {
-    let (checks, engine) = match Engine::find() {
+    // In a game's folder, the engine that game is built with.
+    let game = std::env::current_dir().ok().and_then(|cwd| crate::engine::Project::find(&cwd).ok()).filter(|p| !crate::threejs::is_game(&p.dir));
+    let found = match &game {
+        Some(game) => Engine::find_for_game(&game.dir),
+        None => Engine::find(),
+    };
+    let (checks, engine) = match found {
         Ok(engine) => {
             let fork_name = format!("Bevy fork {}", engine.bevy_version);
             let fork = match engine.fork_problem() {

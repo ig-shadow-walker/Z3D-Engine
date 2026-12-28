@@ -108,8 +108,13 @@ pub fn check(json: bool) -> Result<u8> {
             passed.push("the code builds".into());
         } else {
             run::report_build(&outcome, json);
-            let message = "the code doesn't build (the compiler's errors are above)";
-            problems.push(Problem { text: "The game's code doesn't build (the compiler's errors are above).".to_string(), json: json!({ "kind": "build", "message": message }) });
+            for pack in &outcome.broken_packs {
+                problems.push(Problem { text: format!("The {} pack doesn't build with engine {} (what to do is above).", pack.name, pack.engine), json: json!({ "kind": "pack", "pack": pack.name, "message": pack.message }) });
+            }
+            if outcome.broken_packs.is_empty() {
+                let message = "the code doesn't build (the compiler's errors are above)";
+                problems.push(Problem { text: "The game's code doesn't build (the compiler's errors are above).".to_string(), json: json!({ "kind": "build", "message": message }) });
+            }
         }
     }
 

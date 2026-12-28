@@ -13,9 +13,13 @@
 //!  - SOLIDS LAST: no handle inside a limb or the trunk (a handle the garment was made inside a solid
 //!    may stay as deep as it was made), out by the side it came in by, with a little friction.
 //!  - ARMS (`arms.rs`, 2026-12-22) round the solids: cloth near a hand stays on the body's side of it.
+//!  - THE SKIN (`skin.rs`, 2026-12-27) after them: the body's real surface, which the solids are only
+//!    round. A handle that has skin under it is held by that, and by the solids only when it has gone
+//!    right into one.
 
 use super::arms::{PROBE, UnderArms};
 use super::rig::ClothRig;
+use super::skin::{ClothTies, PLANE, TIES};
 
 /// How a cloth behaves: the config's fabric (each 0–1), in the scene's measure.
 #[derive(Clone, Debug)]
@@ -157,6 +161,23 @@ const ARM_BEYOND: f64 = 0.15;
 const ARM_PUSH: f64 = 0.01;
 /// A hand may press cloth this far (metres) into a solid: a hull is fuller than the body in its hollows.
 const ARM_GIVE: f64 = 0.02;
+/// How far off the real skin cloth stays (metres), less where it was made nearer: no less than the
+/// second. Closer than off a solid: the skin has no hollows a hull would bridge.
+const SKIN_CLEAR: f64 = 0.008;
+const SKIN_LEAST: f64 = 0.002;
+/// The most the skin moves cloth that is under it in one small step (metres).
+const SKIN_PUSH: f64 = 0.02;
+/// Skin whose nearest place is this many spacings aside of a handle is under it all the same; from there
+/// to the second, less and less.
+const SKIN_ASIDE: f64 = 1.5;
+const SKIN_BESIDE: f64 = 4.0;
+/// The same for what lies over the garment: cloth beside a belt stands out past it, as it should.
+const OVER_ASIDE: f64 = 0.8;
+const OVER_BESIDE: f64 = 2.0;
+/// How far into a solid (metres) a handle may be that some skin is known under: the skin says where it
+/// lies, and the solid, which is rounder than the limb, only what has gone right into it. Without that
+/// much between them the two pushed by turns, and slow cloth trembled.
+const SOLID_SPARE: f64 = 0.008;
 /// A frame in which the body jumps further than this (metres) starts the cloth again.
 const JUMP: f64 = 0.75;
 /// Passes finding each handle's turn from its neighbours.
@@ -292,6 +313,17 @@ fn entry_face(solid: &Solid, a: [f64; 3], b: [f64; 3], least: f64, through: bool
     Some(in_face)
 }
 
+/// A surface the cloth stays on the outside of, as its handles know it.
+struct Hug {
+    ties: ClothTies,
+    /// How far out of it each handle is kept, in the garment's own units.
+    least: Vec<f32>,
+    /// The skin under each handle, as a plane that moves with it over the frame.
+    planes: Vec<f32>,
+    /// How much the skin is under the handle, not beside it, 0–1; negative before the first look.
+    over: Vec<f32>,
+}
+
 /// One garment's cloth.
 pub struct XpbdSim {
     count: usize,
@@ -340,11 +372,19 @@ pub struct XpbdSim {
     arms_before: Vec<f32>,
     arms_step: Vec<f32>,
     under_arms: Vec<u32>,
+    /// 1 for each handle an arm or a hand pressed in the last step.
+    pub pressed: Vec<u8>,
+    /// The surfaces the cloth stays on the outside of, the one with the last word last (the body's).
+    hugs: Vec<Hug>,
+    /// 1 for a handle some skin is known under: the solids are only its backstop (`SOLID_SPARE`).
+    on_skin: Vec<u8>,
 }
 
 impl XpbdSim {
-    /// `arms`: the arms, for a garment they're kept out of.
-    pub fn new(rig: &ClothRig, feel: &ClothFeel, shapes: Vec<Solid>, unit: f64, freedom: Option<Vec<f32>>, arms: Option<UnderArms>) -> XpbdSim {
+    /// `arms`: the arms, for a garment they're kept out of. `surfaces`: what the cloth stays on the
+    /// outside of, the one with the last word last, posed before each `step` and `reset`; none: the
+    /// solids alone.
+    pub fn new(rig: &ClothRig, feel: &ClothFeel, shapes: Vec<Solid>, unit: f64, freedom: Option<Vec<f32>>, arms: Option<UnderArms>, surfaces: Vec<ClothTies>) -> XpbdSim {
         let count = rig.count;
         let probes = arms.as_ref().map_or(0, |a| a.count);
         let mut turn = vec![0f32; count * 4];
@@ -388,6 +428,20 @@ impl XpbdSim {
         }
         let neighbour_list: Vec<u32> = linked.into_iter().flatten().collect();
         let solid_count = shapes.len();
+        let on_skin = surfaces.last().map_or_else(|| vec![0; count], |ties| (0..count).map(|n| u8::from(ties.made[n * TIES] >= 0)).collect());
+        let hugs = surfaces
+            .into_iter()
+            .map(|ties| {
+                let most = (SKIN_CLEAR * feel.metre) / unit;
+                let few = (SKIN_LEAST * feel.metre) / unit;
+                Hug {
+                    least: ties.rise.iter().zip(&ties.off).map(|(rise, off)| (few - *rise as f64).max(most.min(*off as f64)) as f32).collect(),
+                    planes: vec![0.0; count * TIES * PLANE],
+                    over: vec![-1.0; count * TIES],
+                    ties,
+                }
+            })
+            .collect();
         XpbdSim {
             count,
             metre: feel.metre,
@@ -431,7 +485,19 @@ impl XpbdSim {
             arms_step: vec![0.0; probes * PROBE],
             under_arms: arms.as_ref().map_or_else(Vec::new, |a| (0..count as u32).filter(|n| a.under[*n as usize] == 1 && rig.held[*n as usize] == 0).collect()),
             arms,
+            pressed: vec![0; count],
+            hugs,
+            on_skin,
         }
+    }
+
+    /// The surfaces it's kept out of, to pose them and to ask them.
+    pub fn surfaces(&self) -> impl Iterator<Item = &ClothTies> {
+        self.hugs.iter().map(|hug| &hug.ties)
+    }
+
+    pub fn surfaces_mut(&mut self) -> impl Iterator<Item = &mut ClothTies> {
+        self.hugs.iter_mut().map(|hug| &mut hug.ties)
     }
 
     /// Tells the solver where each handle was fitted against solid `solid`: `places` are the handles
@@ -456,8 +522,9 @@ impl XpbdSim {
         if made > 1e-12 { now / made } else { self.unit }
     }
 
-    /// Out of every solid, by the side it came in by; and above the ground.
-    fn push_out_of_solids(&mut self, which: Solids, ground: Option<f64>) {
+    /// Out of every solid, by the side it came in by; and above the ground. `first`: handles with skin
+    /// under them are asked once a step, and the skin has the say from there.
+    fn push_out_of_solids(&mut self, which: Solids, ground: Option<f64>, first: bool) {
         let count = self.count;
         let came_any = !matches!(which, Solids::Reset);
         if came_any {
@@ -466,6 +533,7 @@ impl XpbdSim {
                 self.moved[n] = ((self.at[i] as f64 - self.prev[i] as f64).powi(2) + (self.at[i + 1] as f64 - self.prev[i + 1] as f64).powi(2) + (self.at[i + 2] as f64 - self.prev[i + 2] as f64).powi(2)).sqrt() as f32;
             }
         }
+        let spare = SOLID_SPARE * self.metre;
         for c in 0..self.shapes.len() {
             let m = c * 16;
             let (solids, before): (&[f32], Option<&[f32]>) = match which {
@@ -498,6 +566,10 @@ impl XpbdSim {
                 if self.held[n] != 0 || of_arm.is_some_and(|under| under[n] != 0) {
                     continue;
                 }
+                let spared = self.on_skin[n] != 0;
+                if spared && !first {
+                    continue;
+                }
                 let (px, py, pz) = (self.at[n * 3] as f64, self.at[n * 3 + 1] as f64, self.at[n * 3 + 2] as f64);
                 let (dx, dy, dz) = (px - scene[0], py - scene[1], pz - scene[2]);
                 let far = dx * dx + dy * dy + dz * dz;
@@ -524,7 +596,7 @@ impl XpbdSim {
                 let l = [(e(0) * ox + e(1) * oy + e(2) * oz) * inv, (e(4) * ox + e(5) * oy + e(6) * oz) * inv, (e(8) * ox + e(9) * oy + e(10) * oz) * inv];
                 let (value, side) = outside_of(shape, l[0], l[1], l[2]);
                 // A handle made inside the solid may stay as deep as it was made.
-                let least = clear.min(self.made_outside[c * count + n] as f64 - clear);
+                let least = clear.min(self.made_outside[c * count + n] as f64 - clear) - if spared { spare / s } else { 0.0 };
                 let mut face: Option<usize> = None;
                 if came {
                     let (qx, qy, qz) = (self.prev[n * 3] as f64 - f(12), self.prev[n * 3 + 1] as f64 - f(13), self.prev[n * 3 + 2] as f64 - f(14));
@@ -593,12 +665,102 @@ impl XpbdSim {
                 self.at[i + 1] = (self.at[i + 1] as f64 - dy * back) as f32;
                 self.at[i + 2] = (self.at[i + 2] as f64 - dz * back) as f32;
                 self.touched[n as usize] = 1;
+                self.pressed[n as usize] = 1;
             }
         }
     }
 
-    /// One small step, the body moving from `base_step_before` to `base_now` over it.
-    fn substep(&mut self, h: f64, ground: Option<f64>) {
+    /// Finds the skin under every handle, `t` of the way through the frame. `since`: how much of a frame
+    /// ago it was last looked for; `None`: never. What's found is met half way from what was known: a
+    /// handle at the edge between two folds was over one and the other by turns, and trembled.
+    fn find_skin(&mut self, t: f64, most: usize, since: Option<f64>) {
+        let count = self.hugs.len();
+        for (which, Hug { ties, least, planes, over }) in self.hugs.iter_mut().enumerate() {
+            let wide = ties.skin.spacing * self.scale;
+            let (all, none) = if which + 1 == count { (SKIN_ASIDE, SKIN_BESIDE) } else { (OVER_ASIDE, OVER_BESIDE) };
+            for (o, plane) in planes.chunks_exact_mut(PLANE).enumerate() {
+                if ties.now[o] < 0 {
+                    continue;
+                }
+                let i = o / TIES * 3;
+                let p = [self.at[i] as f64, self.at[i + 1] as f64, self.at[i + 2] as f64];
+                let old = since.filter(|_| over[o] >= 0.0).map(|since| -> [f64; 6] { std::array::from_fn(|c| (plane[c] as f64 + plane[c + 6] as f64 * since) as f32 as f64) });
+                ties.now[o] = ties.skin.under(ties.now[o] as usize, ties.limb[o], least[o] as f64 * self.scale, p, t, most, plane, self.scale) as i32;
+                let d: [f64; 3] = std::array::from_fn(|c| p[c] - plane[c] as f64);
+                let mut way: [f64; 3] = std::array::from_fn(|c| plane[3 + c] as f64);
+                let mut high = d[0] * way[0] + d[1] * way[1] + d[2] * way[2];
+                let aside = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - high * high).max(0.0).sqrt() / wide;
+                let share = ((none - aside) / (none - all)).clamp(0.0, 1.0);
+                over[o] = if old.is_some() { (over[o] as f64 + share) / 2.0 } else { share } as f32;
+                high -= plane[12] as f64;
+                if let Some(old) = old {
+                    let size = match (old[3] * old[3] + old[4] * old[4] + old[5] * old[5]).sqrt() {
+                        0.0 => 1.0,
+                        size => size,
+                    };
+                    let was_way: [f64; 3] = std::array::from_fn(|c| old[3 + c] / size);
+                    let was = (p[0] - old[0]) * was_way[0] + (p[1] - old[1]) * was_way[1] + (p[2] - old[2]) * was_way[2];
+                    if way[0] * was_way[0] + way[1] * was_way[1] + way[2] * was_way[2] > 0.5 && (was - high).abs() < SKIN_PUSH * self.metre {
+                        let sum: [f64; 3] = std::array::from_fn(|c| way[c] + was_way[c]);
+                        let both = (sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]).sqrt();
+                        way = sum.map(|v| v / both);
+                        high = (high + was) / 2.0;
+                    }
+                }
+                // The plane by that way out and that height, as it was at the start of the frame.
+                for c in 0..3 {
+                    plane[c] = (p[c] - way[c] * high - plane[6 + c] as f64 * t) as f32;
+                    plane[3 + c] = (way[c] - plane[9 + c] as f64 * t) as f32;
+                }
+            }
+        }
+    }
+
+    /// Puts every handle that's under its skin back outside it, `t` of the way through the frame; `part`
+    /// of the frame is this small step. The skin stops what comes at it and carries what it runs into,
+    /// and no more: a push that gave the cloth speed of its own had it trembling over skin it should lie
+    /// on.
+    fn keep_off_skin(&mut self, t: f64, part: f64, most: f64) {
+        for Hug { least, planes, over, .. } in &self.hugs {
+            for n in 0..self.count {
+                if self.held[n] != 0 {
+                    continue;
+                }
+                let i = n * 3;
+                for o in n * TIES..n * TIES + TIES {
+                    if over[o] <= 0.0 {
+                        continue;
+                    }
+                    let plane = &planes[o * PLANE..o * PLANE + PLANE];
+                    let d: [f64; 3] = std::array::from_fn(|c| self.at[i + c] as f64 - plane[c] as f64 - plane[6 + c] as f64 * t);
+                    let way: [f64; 3] = std::array::from_fn(|c| plane[3 + c] as f64 + plane[9 + c] as f64 * t);
+                    let long = (way[0] * way[0] + way[1] * way[1] + way[2] * way[2]).sqrt();
+                    if long < 1e-6 {
+                        continue;
+                    }
+                    let out = (d[0] * way[0] + d[1] * way[1] + d[2] * way[2]) / long;
+                    let need = least[o] as f64 * self.scale - out;
+                    if need <= 0.0 {
+                        continue;
+                    }
+                    let push = (over[o] as f64 * need.min(most)) / long;
+                    // How fast it came at the skin over this step, over what the skin did itself.
+                    let came = |c: usize| (self.at[i + c] as f64 - self.prev[i + c] as f64 - plane[6 + c] as f64 * part) * way[c];
+                    let into = -(came(0) + came(1) + came(2)) / (long * long);
+                    let quiet = push - push.min(into.max(0.0));
+                    for c in 0..3 {
+                        self.at[i + c] = (self.at[i + c] as f64 + way[c] * push) as f32;
+                        self.prev[i + c] = (self.prev[i + c] as f64 + way[c] * quiet) as f32;
+                    }
+                    self.touched[n] = 1;
+                }
+            }
+        }
+    }
+
+    /// One small step, the body moving from `base_step_before` to `base_now` over it: `part` of the
+    /// frame, up to `t` of it.
+    fn substep(&mut self, h: f64, ground: Option<f64>, t: f64, part: f64) {
         let count = self.count;
         let h2 = h * h;
         let keep_body = (-self.drag * h).exp();
@@ -623,7 +785,8 @@ impl XpbdSim {
         }
 
         // SOLIDS first too: the cloth's own limits then work from outside the body.
-        self.push_out_of_solids(Solids::Step, ground);
+        self.push_out_of_solids(Solids::Step, ground, true);
+        self.keep_off_skin(t, part, SKIN_PUSH * self.metre);
 
         // STRETCH and BEND (XPBD: a compliance each, one pass a step).
         let pair = |at: &mut [f32], held: &[u8], a: usize, b: usize, rest: f64, alpha: f64, buckle: bool| {
@@ -695,7 +858,8 @@ impl XpbdSim {
         // hollows.
         self.touched.fill(0);
         self.keep_under_arms(ARM_PUSH * self.metre);
-        self.push_out_of_solids(Solids::Step, ground);
+        self.push_out_of_solids(Solids::Step, ground, false);
+        self.keep_off_skin(t, part, SKIN_PUSH * self.metre);
         self.keep_under_arms(ARM_GIVE * self.metre);
 
         // Speeds from where each went; a touch takes some of its sliding against the body.
@@ -790,16 +954,29 @@ impl XpbdSim {
         for q in self.turn.chunks_exact_mut(4) {
             q.copy_from_slice(&[0.0, 0.0, 0.0, 1.0]);
         }
+        self.pressed.fill(0);
         let arms = arms.filter(|_| !self.arms_step.is_empty());
         if let Some(arms) = arms {
             self.arms_before.copy_from_slice(arms);
             self.arms_step.copy_from_slice(arms);
             self.keep_under_arms(f64::INFINITY);
         }
-        self.push_out_of_solids(Solids::Reset, ground);
+        self.push_out_of_solids(Solids::Reset, ground, true);
+        // Over the skin it was made over, wherever that is in this pose.
+        for Hug { ties, .. } in &mut self.hugs {
+            ties.now.copy_from_slice(&ties.made);
+        }
+        if !self.hugs.is_empty() {
+            for _ in 0..3 {
+                self.find_skin(1.0, 24, None);
+                self.keep_off_skin(1.0, 0.0, f64::INFINITY);
+            }
+        }
         if arms.is_some() {
             self.keep_under_arms(ARM_GIVE * self.metre);
-            // Where it's put is where it starts: no speed from being put there.
+        }
+        // Where it's put is where it starts: no speed from being put there.
+        if arms.is_some() || !self.hugs.is_empty() {
             self.prev.copy_from_slice(&self.at);
         }
         self.started = true;
@@ -830,6 +1007,11 @@ impl XpbdSim {
         let steps = ((span / STEP - 1e-6).ceil() as usize).clamp(1, STEPS_MOST);
         let h = span / steps as f64;
         let solid_len = self.solids_before.len();
+        self.pressed.fill(0);
+        for Hug { ties, .. } in &mut self.hugs {
+            let before = &self.base_before;
+            ties.seek(&self.at, |n| std::array::from_fn(|c| base[n * 3 + c] as f64 - before[n * 3 + c] as f64), self.scale);
+        }
         for k in 1..=steps {
             let t = k as f64 / steps as f64;
             if k == 1 {
@@ -853,7 +1035,12 @@ impl XpbdSim {
                     *step = (*before as f64 + (*now as f64 - *before as f64) * t) as f32;
                 }
             }
-            self.substep(h, ground);
+            // The skin under each handle: at the start of the frame, and again half way through a long one.
+            if !self.hugs.is_empty() && (k == 1 || (steps >= 6 && k == (steps >> 1) + 1)) {
+                let from = (k - 1) as f64 / steps as f64;
+                self.find_skin(from, 8, Some(if k == 1 { 1.0 } else { from }));
+            }
+            self.substep(h, ground, t, 1.0 / steps as f64);
         }
         self.base_before.copy_from_slice(base);
         self.solids_before.copy_from_slice(&solids[..solid_len]);
@@ -911,7 +1098,7 @@ mod tests {
     #[test]
     fn still_cloth_stays_where_the_body_carries_it() {
         let (rig, base) = hanging_sheet();
-        let mut sim = XpbdSim::new(&rig, &feel(), Vec::new(), 1.0, None, None);
+        let mut sim = XpbdSim::new(&rig, &feel(), Vec::new(), 1.0, None, None, Vec::new());
         sim.reset(&base, &[], None, None);
         for _ in 0..120 {
             sim.step(1.0 / 60.0, &base, &[], None, None);
@@ -936,7 +1123,7 @@ mod tests {
             ball.extend([d[i * 3] as f64 * 0.06, d[i * 3 + 1] as f64 * 0.06, d[i * 3 + 2] as f64 * 0.06]);
         }
         let shape = solid_from_points(&ball, &directions, 0.0);
-        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape.clone()], 1.0, None, None);
+        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape.clone()], 1.0, None, None, Vec::new());
         let mut at = identity();
         at[12] = 0.0;
         at[13] = 0.85;
@@ -970,7 +1157,7 @@ mod tests {
         let d200 = solid_directions(200);
         let ball: Vec<f64> = (0..200).flat_map(|i| [d200[i * 3] as f64 * 0.06, d200[i * 3 + 1] as f64 * 0.06, d200[i * 3 + 2] as f64 * 0.06]).collect();
         let shape = solid_from_points(&ball, &directions, 0.0);
-        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape], 1.0, None, None);
+        let mut sim = XpbdSim::new(&rig, &feel(), vec![shape], 1.0, None, None, Vec::new());
         let mut at = identity();
         at[13] = 0.85;
         at[14] = 0.3;
@@ -1042,7 +1229,7 @@ mod tests {
             of_arm.push(arms);
         }
         let solids = shapes.len();
-        let mut sim = XpbdSim::new(&rig, &feel, shapes, 1.0, None, Some(UnderArms { under: vec![1; ALL], solids: of_arm, count: 1 }));
+        let mut sim = XpbdSim::new(&rig, &feel, shapes, 1.0, None, Some(UnderArms { under: vec![1; ALL], solids: of_arm, count: 1 }), Vec::new());
         for c in 0..solids {
             sim.fit(c, &[9.0; ALL * 3]);
         }
@@ -1176,7 +1363,7 @@ mod tests {
             assert_eq!(arms.as_ref().map(|a| a.count as u64), made["arms"]["count"].as_u64(), "how many probes");
             let solids = shapes.len();
             let freedom = made["freedom"].is_array().then(|| floats(&made["freedom"]));
-            let mut sim = XpbdSim::new(&rig, &feel, shapes, num(&made["unit"]), freedom, arms);
+            let mut sim = XpbdSim::new(&rig, &feel, shapes, num(&made["unit"]), freedom, arms, Vec::new());
             for (c, places) in made["fits"].as_array().unwrap().iter().enumerate() {
                 sim.fit(c, &floats(places));
             }
