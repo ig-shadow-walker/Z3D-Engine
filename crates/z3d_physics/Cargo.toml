@@ -4,6 +4,7 @@ description = "Z3D's physics: one interface (bodies, colliders, queries, collisi
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 # One physics engine per game, picked in z3d.toml; z3d turns on the matching feature of

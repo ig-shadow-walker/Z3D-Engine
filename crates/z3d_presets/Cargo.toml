@@ -4,6 +4,7 @@ description = "Z3D's render presets: the looks (four built in, and a game's own 
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [dependencies]

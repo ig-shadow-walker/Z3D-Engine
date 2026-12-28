@@ -4,6 +4,7 @@ description = "Z3D's bindings to Jolt Physics: a small C interface (wrapper/z3d_
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 links = "z3d_jolt"
 

@@ -4,6 +4,7 @@ description = "The Z3D engine: Bevy plus the Z3D plugins. Every Z3D game depends
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

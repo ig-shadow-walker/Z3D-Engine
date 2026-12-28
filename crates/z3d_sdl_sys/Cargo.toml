@@ -4,6 +4,7 @@ description = "Z3D's build of SDL 3's game-controller parts (no windows, audio o
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 links = "z3d_sdl"
 
