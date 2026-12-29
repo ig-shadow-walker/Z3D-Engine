@@ -11,6 +11,9 @@
 //!   `BackgroundColor.0`, ... ([`tween`]).
 //! - [`LookAt`] and [`Reach`]: a bone turned to look at something; an arm or leg bent so its
 //!   end reaches something ([`ik`]).
+//!
+//! Clip files that change while the game runs show at once. `z3d animate` makes them: poses,
+//! walks, attacks, and motion from other files made to fit a character.
 
 pub mod def;
 pub mod ik;
@@ -161,11 +164,23 @@ pub(crate) struct AnimatorRun {
     file: Option<Handle<AnimFile>>,
     pub(crate) def: Option<Arc<AnimDef>>,
     pub(crate) machine: Option<Machine>,
+    /// Where it was, while it sets up again because a clip file changed.
+    kept: Option<Machine>,
     timings: HashMap<String, ClipTiming>,
     last: Vec<LayerPose>,
     pub(crate) rig: Rig,
     /// Handles kept so its files stay loaded while it sets up and while it runs.
     loading: Vec<UntypedHandle>,
+}
+
+impl AnimatorRun {
+    /// Sets its clips up again, from the state it's in.
+    #[cfg(feature = "3d")]
+    fn again(&mut self) {
+        if let Some(machine) = self.machine.take() {
+            self.kept = Some(machine);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -186,13 +201,17 @@ impl Plugin for AnimationPlugin {
         let after_animation = (model::root_motion, ik::solve).chain();
         #[cfg(not(feature = "3d"))]
         let after_animation = ik::solve;
+        #[cfg(feature = "3d")]
+        let start = (start_animators, model::changed_clips).chain();
+        #[cfg(not(feature = "3d"))]
+        let start = start_animators;
         app.register_type::<(Animator, AnimatorStatus, RootMotion, LayerStatus, Tween, Tweens, LookAt, Reach)>()
             .init_asset::<AnimFile>()
             .register_asset_loader(AnimFileLoader)
             .add_systems(
                 PostUpdate,
                 (
-                    (start_animators, prepare_animators, drive_animators).chain().before(AnimationSystems),
+                    (start, prepare_animators, drive_animators).chain().before(AnimationSystems),
                     after_animation.after(AnimationSystems).before(TransformSystems::Propagate),
                 ),
             )
@@ -325,7 +344,8 @@ fn prepare(world: &mut World, entity: Entity) -> Result<(), String> {
         names.sort();
         return Err(format!("no clip called {} (there are: {})", missing.join(", "), names.join(", ")));
     }
-    let mut machine = Machine::new(&def);
+    let kept = world.get_mut::<AnimatorRun>(entity).unwrap().kept.take();
+    let mut machine = kept.unwrap_or_else(|| Machine::new(&def));
     // The params the game hasn't set start at the file's values.
     let mut animator = world.get_mut::<Animator>(entity).unwrap();
     for (param, value) in def.params.iter().zip(&mut machine.values) {

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Animate</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<body>
+<header>
+  <select id="file" title="Animation file"></select>
+  <button id="new" title="Start an animation file for a model">New</button>
+  <span class="gap"></span>
+  <button id="undo" title="Undo (Cmd/Ctrl+Z)">Undo</button>
+  <button id="redo" title="Redo (Shift+Cmd/Ctrl+Z)">Redo</button>
+  <span id="live"></span>
+  <label class="check" title="Go to the clip and frame an agent changes, as it happens"><input type="checkbox" id="follow" checked> Follow agents</label>
+  <button id="help" title="Keys and mouse">?</button>
+</header>
+<nav>
+  <section><h2>Clips <button id="clip-new" title="New clip">+</button></h2><div id="clips"></div></section>
+  <section id="clip-box"></section>
+  <section><h2>Body</h2><div id="body"></div></section>
+</nav>
+<main id="view">
+  <canvas id="scene"></canvas><canvas id="over"></canvas>
+  <div id="tools">
+    <span class="set" id="tool"><button data-v="move" title="Move (W)">Move</button><button data-v="turn" title="Turn (E)">Turn</button></span>
+    <span class="set" id="space"><button data-v="world" title="Along the scene (X)">Scene</button><button data-v="local" title="Along the bone (X)">Bone</button></span>
+    <select id="wide" title="Which frames a change counts for">
+      <option value="0">Changes this frame</option><option value="4">Fades over 4 frames</option><option value="8">Fades over 8 frames</option><option value="16">Fades over 16 frames</option><option value="all">Changes the whole clip</option>
+    </select>
+    <span class="set" id="show"><button data-v="skin" title="Show the model">Model</button><button data-v="bones" title="Show the joints">Joints</button><button data-v="all" title="Every bone, not only the body's">All bones</button><button data-v="ghosts" title="The key poses before and after">Ghosts</button><button data-v="trail" title="The path of what's selected">Trail</button></span>
+    <span class="set" id="side"><button data-a="0">Front</button><button data-a="90" title="From its left">Left</button><button data-a="180">Back</button><button data-a="-90" title="From its right">Right</button><button data-a="top">Top</button></span>
+  </div>
+  <div id="note"></div>
+</main>
+<aside>
+  <div id="tabs"></div>
+  <div id="panel"></div>
+</aside>
+<footer>
+  <div id="bar">
+    <button id="first" title="First frame (Home)">|&lt;</button><button id="prev" title="Key before (,)">&lt;</button>
+    <button id="play" title="Play (Space)">Play</button>
+    <button id="next" title="Next key (.)">&gt;</button><button id="last" title="Last frame (End)">&gt;|</button>
+    <label>Frame <input id="frame" type="number" min="0" step="1"></label>
+    <select id="rate" title="Speed it plays at"><option value="1">1x</option><option value="0.5">0.5x</option><option value="0.25">0.25x</option><option value="0.1">0.1x</option></select>
+    <span class="gap"></span>
+    <button id="key" title="Key the whole pose as it is (K)">Key pose</button>
+    <select id="ease" title="How the selected keys lead to the next"><option value="">Easing</option><option>auto</option><option>smooth</option><option>in</option><option>out</option><option>linear</option><option>hold</option></select>
+    <button id="delete" title="Delete the selected keys (Delete)">Delete keys</button>
+  </div>
+  <canvas id="time"></canvas>
+</footer>
+<div id="drop">Drop an animation (FBX, GLB) to import it, or a picture to pose from</div>
+<div id="toasts" role="status"></div>
+<dialog id="dialog"></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>

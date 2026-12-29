@@ -223,7 +223,7 @@ fn no_local_browser() -> bool {
     remote || headless_linux || std::env::var_os("CI").is_some()
 }
 
-fn open_browser(url: &str) -> bool {
+pub(crate) fn open_browser(url: &str) -> bool {
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(url).status();
     #[cfg(target_os = "windows")]
@@ -233,7 +233,7 @@ fn open_browser(url: &str) -> bool {
     result.is_ok_and(|s| s.success())
 }
 
-fn random_state() -> String {
+pub(crate) fn random_state() -> String {
     let mut seed = Vec::new();
     seed.extend_from_slice(&std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0).to_le_bytes());
     seed.extend_from_slice(&std::process::id().to_le_bytes());

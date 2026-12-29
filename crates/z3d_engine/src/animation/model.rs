@@ -5,16 +5,17 @@
 use std::collections::{HashMap, HashSet};
 
 use bevy::animation::graph::{AnimationGraph, AnimationGraphHandle, AnimationNodeIndex, AnimationNodeType};
-use bevy::animation::{AnimationClip, AnimationPlayer, AnimationTargetId, RepeatAnimation, animated_field};
+use bevy::animation::{AnimatedBy, AnimationClip, AnimationPlayer, AnimationTargetId, RepeatAnimation, animated_field};
 use bevy::asset::LoadState;
 use bevy::gltf::{Gltf, GltfAssetLabel, GltfNode};
+use bevy::ecs::message::MessageCursor;
 use bevy::prelude::*;
-use bevy::world_serialization::WorldAssetRoot;
+use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner};
 
 use super::def::{AnimDef, LayerMode, RootApply};
 use super::machine::{ClipTiming, LayerPose};
 use super::retarget;
-use super::{AnimatorRun, Rig, RootMotion};
+use super::{AnimatorRun, AnimatorStatus, Rig, RootMotion};
 
 pub struct ModelRig {
     pub player: Entity,
@@ -48,12 +49,15 @@ pub fn prepare(world: &mut World, entity: Entity, def: &AnimDef) -> Result<Prepa
         let scene = assets.load(GltfAssetLabel::Scene(0).from_asset(model.clone()));
         world.entity_mut(entity).insert(WorldAssetRoot(scene));
     }
-    let gltf: Handle<Gltf> = assets.load(model.clone());
-    let extra: Vec<(String, Handle<Gltf>)> = def.clip_files.iter().map(|f| (f.clone(), assets.load(f.clone()))).collect();
-    {
-        let mut run = world.get_mut::<AnimatorRun>(entity).unwrap();
-        run.loading = std::iter::once(gltf.clone().untyped()).chain(extra.iter().map(|(_, h)| h.clone().untyped())).collect();
+    // Its file and the others' clips: asked for once. Asking again for a file that failed starts
+    // over, and its error would never be seen.
+    let mut run = world.get_mut::<AnimatorRun>(entity).unwrap();
+    if run.loading.is_empty() {
+        run.loading = std::iter::once(&model).chain(&def.clip_files).map(|f| assets.load::<Gltf>(f.clone()).untyped()).collect();
     }
+    let mut files = run.loading.iter().map(|h| h.clone().typed::<Gltf>());
+    let gltf = files.next().unwrap();
+    let extra: Vec<(String, Handle<Gltf>)> = def.clip_files.iter().cloned().zip(files).collect();
     for (file, handle) in std::iter::once((&model, &gltf)).chain(extra.iter().map(|(f, h)| (f, h))) {
         if let Some(LoadState::Failed(error)) = assets.get_load_state(handle) {
             return Err(format!("{file} didn't load: {error}"));
@@ -67,7 +71,7 @@ pub fn prepare(world: &mut World, entity: Entity, def: &AnimDef) -> Result<Prepa
         return Err(format!("{model} has no animations"));
     }
     // The model's animation player, once its scene has spawned.
-    let Some(player) = find_below(world, entity, |e| e.contains::<AnimationPlayer>()) else { return Ok(None) };
+    let Some(player) = player_of(world, entity) else { return Ok(None) };
 
     // Its bones, at rest.
     let mut bones = Vec::new();
@@ -212,6 +216,26 @@ pub fn prepare(world: &mut World, entity: Entity, def: &AnimDef) -> Result<Prepa
     Ok(Some((Rig::Model(rig), timings, names)))
 }
 
+/// Clips changed on disk while the game runs (by `z3d animate`, say) show at once: animators that
+/// use the file set up again, from where they are.
+pub fn changed_clips(events: Option<Res<Messages<AssetEvent<Gltf>>>>, mut cursor: Local<MessageCursor<AssetEvent<Gltf>>>, mut animators: Query<(&mut AnimatorRun, &mut AnimatorStatus)>) {
+    let Some(events) = events else { return };
+    for event in cursor.read(&events) {
+        let (id, new) = match event {
+            AssetEvent::Modified { id } => (*id, false),
+            AssetEvent::Added { id } => (*id, true),
+            _ => continue,
+        };
+        for (mut run, mut status) in &mut animators {
+            // A file that's just loaded only matters to an animator that had given up on it.
+            if run.loading.iter().any(|h| h.id() == id.untyped()) && (!new || status.error.is_some()) {
+                run.again();
+                status.error = None;
+            }
+        }
+    }
+}
+
 /// Stops a model's animations (its animator changed or went).
 pub fn stop(commands: &mut Commands, rig: &ModelRig) {
     if let Ok(mut player) = commands.get_entity(rig.player) {
@@ -302,6 +326,42 @@ pub struct Bone {
     pub rest: Transform,
     /// Its parent's rotation at rest, from the skeleton's root.
     pub parent_rotation: Quat,
+}
+
+/// The animation player of the model under `entity`, once the model has spawned. Bevy gives one
+/// only to models that have animations; others get theirs here, with their nodes named the way
+/// Bevy names them, so clips from other files play on them.
+fn player_of(world: &mut World, entity: Entity) -> Option<Entity> {
+    let Some(model) = find_below(world, entity, |e| e.contains::<WorldInstance>()) else {
+        return find_below(world, entity, |e| e.contains::<AnimationPlayer>());
+    };
+    let id = **world.get::<WorldInstance>(model)?;
+    let spawner = world.get_resource::<WorldInstanceSpawner>()?;
+    if !spawner.instance_is_ready(id) {
+        return None;
+    }
+    let inside: HashSet<Entity> = spawner.iter_instance_entities(id).collect();
+    if let Some(player) = below(world, model).into_iter().find(|e| inside.contains(e) && world.get::<AnimationPlayer>(*e).is_some()) {
+        return Some(player);
+    }
+    // The scene, over the file's own nodes.
+    let top = world.get::<Children>(model)?.iter().find(|e| inside.contains(e))?;
+    let mut todo: Vec<(Entity, Vec<Name>)> = vec![(top, Vec::new())];
+    let mut targets = Vec::new();
+    while let Some((at, path)) = todo.pop() {
+        for child in world.get::<Children>(at).into_iter().flat_map(|c| c.iter()) {
+            // What a node draws is under it too, and isn't a node.
+            let Some(name) = world.get::<Name>(child).filter(|_| inside.contains(&child) && world.get::<Mesh3d>(child).is_none()) else { continue };
+            let path: Vec<Name> = path.iter().chain([name]).cloned().collect();
+            targets.push((child, AnimationTargetId::from_names(path.iter())));
+            todo.push((child, path));
+        }
+    }
+    for (node, target) in targets {
+        world.entity_mut(node).insert((target, AnimatedBy(top)));
+    }
+    world.entity_mut(top).insert(AnimationPlayer::default());
+    Some(top)
 }
 
 fn collect_bones(world: &World, entity: Entity, parent_rotation: Quat, out: &mut Vec<Bone>) {

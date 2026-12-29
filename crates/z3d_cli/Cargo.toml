@@ -34,7 +34,10 @@ tar = { workspace = true }
 lzma-rust2 = { workspace = true }
 # The import's FBX reading needs JPEG (packing roughness and metalness) and turns TGA, BMP and
 # TIFF textures into PNG.
-image = { workspace = true, features = ["jpeg", "tga", "bmp", "tiff"] }
+# WebP is for showing models with WebP textures while animating them.
+image = { workspace = true, features = ["jpeg", "tga", "bmp", "tiff", "webp"] }
+# The maths behind `z3d animate`: poses, limbs that reach, and drawing the character.
+glam = "0.34"
 # FBX models, turned into GLB as they're imported (MIT; the C library is built in).
 ufbx = "0.11.8"
 # Reads and writes pipeline recipes (`z3d zetta pipeline create|draft|get`), which are YAML as the

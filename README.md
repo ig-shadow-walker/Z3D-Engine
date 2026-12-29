@@ -108,6 +108,7 @@ z3d playtest playtests/ball.toml
 | **Looks** | Pixel art, crisp 2D, toon and realistic, or your own with custom effects and shaders. Quality adjusts to the device, and raytraced lighting is optional. |
 | **Physics** | Jolt or PhysX in 3D, Rapier in 2D, with joints and a character controller. |
 | **Animation** | State machines, blending, sprite sheets, tweens, inverse kinematics and retargeting. |
+| **Making animations** | Walks, attacks and emotes for any character, posed by agents or by hand in a window in your browser, or brought in from FBX and glTF files. Finds and fixes skin weights that stretch or tear. |
 | **Terrain** | Large landscapes, generated from a recipe or sculpted and painted in the running game. |
 | **Cloth** | Capes, flags and curtains, plus clothing on characters dressed on Zetta 3D. |
 | **Effects** | Particles on the CPU or GPU, and 2D lighting with soft shadows. |
@@ -186,6 +187,27 @@ z3d connect zetta
 Meshy and Tripo work too, with your own API key (`z3d connect meshy`, `z3d connect tripo`). You can
 always use your own glTF and FBX models.
 
+## Making animations
+
+Ask your agent for a move ("give the hero a spinning kick"), or make it yourself:
+
+```bash
+z3d animate new hero --model models/hero.glb   # start with a character in the game
+z3d animate open hero                          # pose and edit it in a window in your browser
+```
+
+You and the agent work on the same animation: you see its changes as it makes them, and can undo them
+or change them by hand. While a Z3D game runs, every change shows in it at once.
+
+If a character's skin or clothes stretch, tear or follow the wrong bone, that's its skin weights:
+
+```bash
+z3d animate weights hero                       # what's wrong, in test poses and every animation
+z3d animate do hero '{"op":"weights-fix"}'     # fix it, and keep only what moves better
+```
+
+The window's Weights tab shows them in colour, with a brush to paint them yourself.
+
 ## Upgrading
 
 ```bash
@@ -232,6 +254,7 @@ Z3D is made by [Zetta 3D](https://zetta3d.ai) and released under the [MIT licens
 It's built on other people's open-source work, which keeps its own licences:
 [Bevy](https://github.com/bevyengine/bevy),
 [Terrain3D](https://github.com/TokisanGames/Terrain3D) (the terrain is a port of it),
+[Neko Animator](https://github.com/neko-legends/neko-animator) (`z3d animate`'s posing and retargeting come from it),
 [Jolt Physics](https://github.com/jrouwe/JoltPhysics),
 [PhysX](https://github.com/NVIDIA-Omniverse/PhysX),
 [Rapier](https://github.com/dimforge/rapier),

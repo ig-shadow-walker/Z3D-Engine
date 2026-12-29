@@ -2,6 +2,7 @@
 
 mod agent;
 mod android;
+mod animate;
 mod build_folder;
 mod bundle;
 mod cache;
@@ -369,6 +370,19 @@ enum Command {
     Anim {
         #[command(subcommand)]
         action: Option<AnimCommand>,
+        /// Print one JSON object on stdout.
+        #[arg(long, global = true)]
+        json: bool,
+    },
+    /// Make animations for any character: poses, walks, attacks, imported motion made to fit,
+    /// feet that stay put; and find and fix skin weights that stretch or tear (`z3d animate
+    /// weights`). Agents use the commands (`z3d animate new hero --model models/hero.glb`,
+    /// then `do`, `look` and `check`); people use the window (`z3d animate open`). Both work
+    /// on the same file, and the game gets a GLB. For the animation in a running game, see
+    /// `z3d anim`.
+    Animate {
+        #[command(subcommand)]
+        action: animate::AnimateCommand,
         /// Print one JSON object on stdout.
         #[arg(long, global = true)]
         json: bool,
@@ -2096,6 +2110,10 @@ fn main() -> ExitCode {
             json = as_json;
             agent::text(entity, as_json)
         }
+        Command::Animate { action, json: as_json } => {
+            json = as_json;
+            animate::run(action, as_json)
+        }
         Command::Terrain { action, terrain: which, json: as_json } => {
             json = as_json;
             terrain_command(action, which, as_json)
@@ -2442,6 +2460,7 @@ fn threejs_command(command: &Command) -> Option<(engine::Result<u8>, bool)> {
             *json,
         )),
         Command::New { .. }
+        | Command::Animate { .. }
         | Command::Shot { .. }
         | Command::Query { .. }
         | Command::Describe { .. }
