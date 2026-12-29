@@ -4,6 +4,7 @@
 //! are read and switched to.
 
 use bevy::anti_alias::fxaa::Fxaa;
+use bevy::anti_alias::smaa::Smaa;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
 use bevy::camera::RenderTarget;
 use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
@@ -23,8 +24,10 @@ fn game_in(config: RenderConfig, assets: AssetPlugin) -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, assets, TransformPlugin));
     app.init_asset::<Image>()
+        .init_asset::<Mesh>()
         .init_asset::<bevy::shader::Shader>()
         .init_asset::<StandardMaterial>()
+        .init_resource::<GlobalAmbientLight>()
         .init_resource::<DirectionalLightShadowMap>()
         .init_resource::<PointLightShadowMap>()
         .add_plugins(RenderPresetsPlugin { config, adjust: false });
@@ -48,10 +51,10 @@ fn the_realistic_look_at_desktop() {
     let camera = app.world_mut().spawn(Camera3d::default()).id();
     update(&mut app);
     let camera = app.world().entity(camera);
-    assert!(camera.contains::<TemporalAntiAliasing>(), "TAA");
+    assert!(camera.contains::<Smaa>() && !camera.contains::<TemporalAntiAliasing>(), "SMAA");
     assert!(camera.contains::<ScreenSpaceAmbientOcclusion>(), "ambient occlusion");
     assert!(camera.contains::<Bloom>() && camera.contains::<bevy::camera::Hdr>(), "bloom, in HDR");
-    assert_eq!(camera.get::<Tonemapping>(), Some(&Tonemapping::AgX));
+    assert_eq!(camera.get::<Tonemapping>(), Some(&Tonemapping::AcesFitted));
     assert!(!camera.contains::<LookEffects>(), "no image effects");
 }
 
@@ -72,7 +75,7 @@ fn changes_while_running_reach_the_camera() {
     assert!(presets.set("shadows.colour", "1").is_err(), "no such setting");
     update(&mut app);
     let entity = app.world().entity(camera);
-    assert!(entity.contains::<Fxaa>() && !entity.contains::<TemporalAntiAliasing>(), "FXAA instead of TAA");
+    assert!(entity.contains::<Fxaa>() && !entity.contains::<Smaa>(), "FXAA instead of SMAA");
     assert!(!entity.contains::<ScreenSpaceAmbientOcclusion>());
     let names: Vec<&str> = entity.get::<LookEffects>().map(|e| e.passes.iter().map(|p| p.name.as_str()).collect()).unwrap_or_default();
     assert_eq!(names, ["outline", "vignette"], "the effects, in order");
@@ -87,7 +90,18 @@ fn changes_while_running_reach_the_camera() {
     }
     update(&mut app);
     let entity = app.world().entity(camera);
-    assert!(entity.contains::<TemporalAntiAliasing>() && entity.contains::<ScreenSpaceAmbientOcclusion>() && !entity.contains::<LookEffects>());
+    assert!(entity.contains::<Smaa>() && !entity.contains::<Fxaa>(), "the look's SMAA again");
+    assert!(entity.contains::<ScreenSpaceAmbientOcclusion>() && !entity.contains::<LookEffects>());
+
+    // Temporal anti-aliasing goes on and comes off whole.
+    app.world_mut().resource_mut::<RenderPresets>().set("anti_aliasing", "taa").unwrap();
+    update(&mut app);
+    let entity = app.world().entity(camera);
+    assert!(entity.contains::<TemporalAntiAliasing>() && !entity.contains::<Smaa>(), "TAA instead of SMAA");
+    app.world_mut().resource_mut::<RenderPresets>().reset("anti_aliasing");
+    update(&mut app);
+    let entity = app.world().entity(camera);
+    assert!(entity.contains::<Smaa>() && !entity.contains::<TemporalAntiAliasing>());
 }
 
 #[test]
